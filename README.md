@@ -38,8 +38,8 @@ one Postgres database on Render.
 - **State brand budgets:** pouring our brand in an account (rounds of our
   cocktail, a bottle for a staff tasting, featured-drink nights) goes under
   **Brand Pull-Through**, with the state and the account. It comes out of
-  that state's brand budget, not their T&E, and they see what's left in each
-  of their states. Menus, POS and sponsorships aren't paid by reps, so they
+  that state's brand budget for the month, not their T&E, and they see
+  what's left in each of their states. Menus, POS and sponsorships aren't paid by reps, so they
   aren't here.
 - Follow each expense to approved and paid, and fix and resubmit one that's
   declined.
@@ -78,11 +78,13 @@ and for getting back in.
       luis@tropicaldistillery.com, 1500, quarterly
 
   A budget with no period is for the year. **States** on a row are the state
-  brand budgets that person can charge (FL, GA); empty means any state with a
-  budget.
-- **State brand budgets** (under the team table): a brand budget for each
-  state, for the year (or month or quarter), with what the team has used.
-  Taking a state out stops new lines there; its expenses stay.
+  brand budgets that person can charge (FL, GA); empty means any state.
+- **State brand budgets** (under the team table): each month, load last
+  month's cases sold by state (type them, or paste "state, cases" rows from a
+  spreadsheet). Each state's budget for the month is $2 a case (the rate can
+  be changed) of the month before's sales; unused budget doesn't carry over.
+  Until last month's sales are loaded, reps can still add brand lines, and
+  their cards say the budget isn't set yet.
 - **QuickBooks:** connect QuickBooks Online and choose which expense account
   each category is coded to. See below.
 
