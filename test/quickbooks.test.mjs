@@ -70,10 +70,9 @@ describe("QuickBooks helpers", () => {
       { id: "2", name: "Travel:Meals", subType: "TravelMeals" },
       { id: "3", name: "Advertising & Marketing", subType: "AdvertisingPromotional" },
     ]);
-    assert.equal(s.travel, "1");
-    assert.equal(s.meals, "2");
-    assert.equal(s["event-supplies"], "3");
-    assert.equal(s.training, undefined);
+    assert.equal(s.airfare, "1");
+    assert.equal(s["travel-meals"], "2");
+    assert.equal(s["account-support"], "3");
   });
 });
 
@@ -152,7 +151,7 @@ describe("QuickBooks sync", () => {
     assert.equal(status.json.companyName, "Tropical Distillery");
     assert.deepEqual(status.json.accounts.expense.map((a) => a.id), ["3", "4", "1", "2"]);
     assert.deepEqual(status.json.accounts.payFrom.map((a) => a.id), ["9"]);
-    assert.equal(status.json.accounts.suggested.meals, "2");
+    assert.equal(status.json.accounts.suggested["travel-meals"], "2");
     // the tokens are stored sealed, never as they are
     const saved = await readFile(path.join(dir, "store.json"), "utf8");
     assert.equal(saved.includes("refresh-1"), false);
@@ -160,18 +159,21 @@ describe("QuickBooks sync", () => {
   });
 
   test("settings only take QuickBooks' own active accounts", async () => {
-    const bad = await admin.put("/api/admin/quickbooks/settings", { accounts: { travel: "10" } });
+    const bad = await admin.put("/api/admin/quickbooks/settings", { accounts: { airfare: "10" } });
     assert.equal(bad.status, 400);
-    const ok = await admin.put("/api/admin/quickbooks/settings", { accounts: { travel: "1", meals: "2", "event-supplies": "3" }, payFrom: "9" });
+    const ok = await admin.put("/api/admin/quickbooks/settings", { accounts: { airfare: "1", "travel-meals": "2", "account-support": "3" }, payFrom: "9" });
     assert.equal(ok.status, 200, ok.text);
     assert.equal(ok.json.settings.payFromName, "Operating Checking");
-    assert.ok(ok.json.unmapped.includes("training"));
+    assert.ok(ok.json.unmapped.includes("other-travel"));
   });
 
   test("an approved claim becomes a bill to the employee, with the receipt", async () => {
     const up = await jane.request("POST", "/api/receipts", { raw: JPEG, type: "image/jpeg" });
-    const made = await jane.post("/api/claims", { date: "2026-12-10", amount: "420.50", merchant: "Delta", category: "travel", description: "Flight to Tampa", receiptId: up.json.receipt.id });
+    const made = await jane.post("/api/claims", { date: "2026-12-10", amount: "420.50", merchant: "Delta", category: "airfare", description: "Flight to Tampa", receiptId: up.json.receipt.id });
     janeClaim = made.json.claim.id;
+    await app.quickbooks.idle();
+    assert.equal(qb.bills.size, 0, "nothing goes over while it's on a draft report");
+    await jane.post("/api/reports/2026-12/submit", {});
     await app.quickbooks.idle();
     assert.equal(qb.bills.size, 0, "nothing goes over while it's waiting");
 
@@ -215,7 +217,7 @@ describe("QuickBooks sync", () => {
     await app.quickbooks.idle();
     assert.equal(qb.bills.size, 0);
     // fixed and approved again: a fresh bill
-    await jane.put(`/api/claims/${janeClaim}`, { date: "2026-12-10", amount: "400", merchant: "Delta", category: "travel", description: "Flight to Tampa, right trip" });
+    await jane.put(`/api/claims/${janeClaim}`, { date: "2026-12-10", amount: "400", merchant: "Delta", category: "airfare", description: "Flight to Tampa, right trip" });
     await admin.post("/api/admin/claims/decide", { ids: [janeClaim], status: "approved" });
     await app.quickbooks.idle();
     assert.equal(qb.bills.size, 1);
@@ -223,9 +225,10 @@ describe("QuickBooks sync", () => {
   });
 
   test("a name clash makes a separate vendor; an unmapped category is reported", async () => {
-    const made = await luis.post("/api/claims", { date: "2026-12-12", amount: "60", merchant: "Joe's", category: "meals", description: "Lunch with the buyer" });
+    const made = await luis.post("/api/claims", { date: "2026-12-12", amount: "60", merchant: "Joe's", category: "travel-meals", description: "Lunch on the Tampa market trip" });
     luisClaim = made.json.claim.id;
-    const other = await luis.post("/api/claims", { date: "2026-12-12", amount: "30", merchant: "Course", category: "training", description: "Webinar" });
+    const other = await luis.post("/api/claims", { date: "2026-12-12", amount: "30", merchant: "Course", category: "other-travel", description: "Train to the Orlando trade show" });
+    await luis.post("/api/reports/2026-12/submit", {});
     await admin.post("/api/admin/claims/decide", { ids: [luisClaim, other.json.claim.id], status: "approved" });
     await app.quickbooks.idle();
     const bill = [...qb.bills.values()].find((b) => b.DocNumber === "EX-1002");
@@ -233,9 +236,9 @@ describe("QuickBooks sync", () => {
     const status = (await admin.get("/api/admin/quickbooks")).json;
     assert.equal(status.problems.length, 1);
     assert.equal(status.problems[0].number, "EX-1003");
-    assert.match(status.problems[0].error, /Choose the QuickBooks account for Training/);
+    assert.match(status.problems[0].error, /Choose the QuickBooks account for Other Travel/);
     // fixed by choosing an account
-    await admin.put("/api/admin/quickbooks/settings", { accounts: { travel: "1", meals: "2", "event-supplies": "3", training: "4" }, payFrom: "9" });
+    await admin.put("/api/admin/quickbooks/settings", { accounts: { airfare: "1", "travel-meals": "2", "account-support": "3", "other-travel": "4" }, payFrom: "9" });
     await app.quickbooks.idle();
     assert.equal((await admin.get("/api/admin/quickbooks")).json.problems.length, 0);
     assert.equal(qb.bills.size, 3);
@@ -263,8 +266,9 @@ describe("QuickBooks sync", () => {
   });
 
   test("claims approved before sync started aren't sent", async () => {
-    const made = await jane.post("/api/claims", { date: "2026-12-01", amount: "10", merchant: "Old", category: "meals", description: "Before" });
-    await admin.put("/api/admin/quickbooks/settings", { accounts: { travel: "1", meals: "2", "event-supplies": "3", training: "4" }, payFrom: "9", syncFrom: "2026-12-16" });
+    const made = await jane.post("/api/claims", { date: "2026-12-01", amount: "10", merchant: "Old", category: "travel-meals", description: "Breakfast on the Miami trip" });
+    await jane.post("/api/reports/2026-12/submit", {});
+    await admin.put("/api/admin/quickbooks/settings", { accounts: { airfare: "1", "travel-meals": "2", "account-support": "3", "other-travel": "4" }, payFrom: "9", syncFrom: "2026-12-16" });
     await admin.post("/api/admin/claims/decide", { ids: [made.json.claim.id], status: "approved" });
     await app.quickbooks.idle();
     assert.equal([...qb.bills.values()].some((b) => b.DocNumber === "EX-1004"), false);

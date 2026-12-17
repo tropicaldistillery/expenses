@@ -1,8 +1,10 @@
-// An employee's own expenses: their budget, their claims, and the form to
-// submit or fix one. Receipt photos are shrunk in the browser before upload.
+// An employee's expense reports: one per month, due on the 5th of the next
+// month. Lines are added all month as drafts, then the whole report is sent
+// once. Receipt photos are shrunk in the browser before upload.
 
 import {
   $,
+  $$,
   ApiError,
   clear,
   clearFieldErrors,
@@ -20,15 +22,21 @@ import {
   wireHeader,
 } from "./core.js";
 import {
+  APPROVERS,
+  BUDGET_STATUSES,
   CATEGORIES,
-  COUNTED_STATUSES,
-  RECEIPT_REQUIRED_OVER_CENTS,
-  STATUSES,
+  HIGH_COST_MARKETS,
+  OBJECTIVES,
+  POLICY,
   formatMoney,
+  hotelLimitCents,
   labelFor,
+  monthLabel,
+  monthOf,
   parseMoney,
   periodNoun,
   periodRange,
+  policyFlags,
 } from "./shared.js";
 
 const drawer = createDrawer($("#claim-drawer"));
@@ -36,9 +44,8 @@ const form = $("#claim-form");
 const alertBox = $(".form-alert", form);
 const submitButton = $("#claim-submit");
 
-let me = null; // { user, today, budget, claims }
-let filter = "all";
-let editing = null; // the claim being changed, or null for a new one
+let me = null; // { user, today, budget, reports, claims }
+let editing = null; // the line being changed, or null for a new one
 // The receipt on the form: { id, type, url } once uploaded, or null.
 let receipt = null;
 let receiptChanged = false;
@@ -53,13 +60,14 @@ async function load() {
 
 function render() {
   renderSummary();
-  renderFilters();
-  renderClaims();
+  renderReports();
 }
 
 function sum(list) {
   return list.reduce((n, c) => n + c.amountCents, 0);
 }
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 function meter(budget) {
   const pct = (cents) => `${Math.min(100, Math.max(0, (cents / budget.amountCents) * 100))}%`;
@@ -72,7 +80,7 @@ function meter(budget) {
 }
 
 function renderSummary() {
-  const { budget, claims, today } = me;
+  const { budget, claims, today, reports } = me;
   const year = today.slice(0, 4);
   const kpi = (label, value, sub) =>
     el("div", { class: "card kpi" }, el("div", { class: "kpi-label", text: label }), el("div", { class: "kpi-value money", text: value }), sub ? el("div", { class: "kpi-sub", text: sub }) : null);
@@ -88,28 +96,44 @@ function renderSummary() {
           "div",
           { class: "meter-legend" },
           el("span", { text: `${formatMoney(budget.usedCents)} of ${formatMoney(budget.amountCents)} used` }),
-          budget.pendingCents ? el("span", { text: `${formatMoney(budget.pendingCents)} still waiting` }) : null
+          budget.pendingCents ? el("span", { text: `${formatMoney(budget.pendingCents)} not approved yet` }) : null
         )
       )
     : el("div", { class: "card kpi" }, el("div", { class: "kpi-label", text: "Budget" }), el("div", { class: "kpi-value money", text: "—" }), el("div", { class: "kpi-sub", text: "No budget set for you." }));
 
+  const toSend = reports.filter((r) => r.draftCount && r.state !== "locked");
+  const next = toSend.at(-1); // the oldest report still to send
   const waiting = claims.filter((c) => c.status === "submitted");
-  const approved = claims.filter((c) => c.status === "approved");
   const paidThisYear = claims.filter((c) => c.status === "paid" && (c.payment?.at ?? "").startsWith(year));
   clear(
     $("#summary"),
     budgetCard,
-    kpi("Waiting for approval", formatMoney(sum(waiting)), `${waiting.length} claim${waiting.length === 1 ? "" : "s"}`),
-    kpi("Approved, to be paid", formatMoney(sum(approved)), `${approved.length} claim${approved.length === 1 ? "" : "s"}`),
-    kpi(`Paid back in ${year}`, formatMoney(sum(paidThisYear)), `${paidThisYear.length} claim${paidThisYear.length === 1 ? "" : "s"}`)
+    kpi(
+      "Not sent yet",
+      formatMoney(toSend.reduce((n, r) => n + r.draftCents, 0)),
+      next ? `${next.label} report ${next.state === "late" ? "was due" : "due"} ${formatCalendarDate(next.due)}` : "Nothing waiting to send"
+    ),
+    kpi("Waiting for approval", formatMoney(sum(waiting)), plural(waiting.length, "expense")),
+    kpi(`Paid back in ${year}`, formatMoney(sum(paidThisYear)), plural(paidThisYear.length, "expense"))
   );
 }
 
-function renderFilters() {
-  const counts = Object.fromEntries(STATUSES.map((s) => [s.id, me.claims.filter((c) => c.status === s.id).length]));
-  const chip = (id, label, count) =>
-    el("button", { type: "button", class: "chip", "aria-pressed": String(filter === id), onclick: () => { filter = id; render(); } }, label, el("span", { class: "chip-count", text: String(count) }));
-  clear($("#filters"), chip("all", "All", me.claims.length), STATUSES.filter((s) => counts[s.id]).map((s) => chip(s.id, s.label, counts[s.id])));
+/** One line of where a report stands, and its tone. */
+function reportState(report) {
+  const due = formatCalendarDate(report.due);
+  const lastDay = formatCalendarDate(report.lastDay);
+  if (report.state === "locked") {
+    return report.draftCount
+      ? { tone: "error", label: "Closed", text: `Closed on ${lastDay}, 30 days after it was due. Ask an admin to reopen it so you can send it.` }
+      : { tone: "muted", label: report.submittedAt ? "Sent" : "Closed", text: report.submittedAt ? `Sent ${formatDate(report.submittedAt)}${report.late ? ", late" : ""}.` : `Closed on ${lastDay}.` };
+  }
+  if (report.draftCount) {
+    if (report.reopened) return { tone: "warn", label: "Reopened", text: `Reopened by an admin. Send it as soon as you can.` };
+    if (report.state === "late") return { tone: "warn", label: "Late", text: `Was due ${due}. You can still send it until ${lastDay}; after that an admin has to reopen it.` };
+    return { tone: "open", label: "Open", text: `Due ${due}. Send it once everything for ${report.label} is on it.` };
+  }
+  if (report.submittedAt) return { tone: "ok", label: "Sent", text: `Sent ${formatDate(report.submittedAt)}${report.late ? ", late" : ""}. Anything you add for ${report.label} goes on it and needs sending again.` };
+  return { tone: "open", label: report.state === "late" ? "Late" : "Open", text: report.state === "late" ? `Nothing on it. It was due ${due}.` : `Nothing on it yet. Due ${due}.` };
 }
 
 function thumb(claim) {
@@ -122,61 +146,134 @@ function thumb(claim) {
   );
 }
 
-function renderClaims() {
+function detailLine(claim) {
+  const d = claim.details ?? {};
+  const bits = [];
+  if (d.market === "high") bits.push("High-cost market");
+  if (d.nights) bits.push(plural(d.nights, "night"));
+  if (d.longFlight) bits.push("West Coast / long flight");
+  if (d.account) bits.push(d.account);
+  if (d.guests) bits.push(plural(d.guests, "person").replace("persons", "people"));
+  if (d.objective) bits.push(labelFor(OBJECTIVES, d.objective));
+  if (d.approvedBy) bits.push(`Approved by ${d.approvedBy}${d.approvalNote ? ` (${d.approvalNote})` : ""}`);
+  return bits.length ? el("div", { class: "claim-meta", text: bits.join(" · ") }) : null;
+}
+
+function claimRow(claim, report) {
+  const open = report.state !== "locked";
+  const editable = (claim.status === "draft" && open) || claim.status === "declined";
+  const removable = claim.status === "declined" || (claim.status === "draft" && open);
+  const flags = claim.status === "draft" || claim.status === "declined" ? claim.flags ?? [] : [];
+  return el(
+    "article",
+    { class: "card claim" },
+    thumb(claim),
+    el(
+      "div",
+      {},
+      el("div", { class: "claim-title", text: claim.merchant }),
+      el("div", { class: "claim-meta", text: `${claim.number} · ${formatCalendarDate(claim.date)} · ${labelFor(CATEGORIES, claim.category)}` }),
+      detailLine(claim),
+      el("div", { class: "claim-desc", text: claim.description }),
+      flags.length ? el("div", { class: "flags" }, flags.map((f) => el("span", { class: "flag", text: f }))) : null,
+      claim.status === "declined"
+        ? el("div", { class: "claim-note declined", text: `Not approved${claim.decision?.by ? ` by ${claim.decision.by}` : ""}: ${claim.decision?.note || "no reason given"}. Fix it and resubmit, or remove it.` })
+        : null,
+      claim.status === "approved" && claim.decision?.note ? el("div", { class: "claim-note", text: `${claim.decision.by}: ${claim.decision.note}` }) : null,
+      claim.status === "paid"
+        ? el("div", { class: "claim-note paid", text: `Paid ${formatDate(claim.payment?.at)}${claim.payment?.reference ? ` · ${claim.payment.reference}` : ""}` })
+        : null
+    ),
+    el(
+      "div",
+      { class: "claim-side" },
+      el("div", { class: "claim-amount", text: formatMoney(claim.amountCents) }),
+      statusBadge(claim.status),
+      editable || removable
+        ? el(
+            "div",
+            { class: "claim-actions" },
+            editable ? el("button", { type: "button", class: "btn btn-secondary btn-sm", text: claim.status === "declined" ? "Fix & resubmit" : "Change", onclick: () => openForm(claim) }) : null,
+            removable ? el("button", { type: "button", class: "btn btn-danger btn-sm", text: "Remove", onclick: () => withdraw(claim) }) : null
+          )
+        : null
+    )
+  );
+}
+
+function renderReports() {
   const list = $("#claims");
-  const shown = me.claims.filter((c) => filter === "all" || c.status === filter);
   if (!me.claims.length) {
+    const current = me.reports.find((r) => r.month === monthOf(me.today));
     return clear(
       list,
       el(
         "div",
         { class: "card empty" },
         el("h2", { text: "No expenses yet" }),
-        el("p", { class: "muted", text: "Spent money for work? Submit it here with a photo of the receipt." }),
-        el("button", { type: "button", class: "btn", text: "New expense", onclick: () => openForm(null) })
+        el("p", { class: "muted", text: `Add expenses as you go this month, each with a photo of the receipt. Your ${current?.label ?? "monthly"} report is due ${current ? formatCalendarDate(current.due) : "on the 5th"}.` }),
+        el("button", { type: "button", class: "btn", text: "Add expense", onclick: () => openForm(null) })
       )
     );
   }
   clear(
     list,
-    shown.map((claim) => {
-      const editable = claim.status === "submitted" || claim.status === "declined";
+    me.reports.map((report) => {
+      const lines = me.claims.filter((c) => c.month === report.month).sort((x, y) => x.date.localeCompare(y.date) || x.number.localeCompare(y.number));
+      const state = reportState(report);
+      const canSend = report.draftCount > 0 && report.state !== "locked";
       return el(
-        "article",
-        { class: "card claim" },
-        thumb(claim),
+        "section",
+        { class: `report report-${state.tone}`, "aria-labelledby": `report-${report.month}` },
         el(
-          "div",
-          {},
-          el("div", { class: "claim-title", text: claim.merchant }),
-          el("div", { class: "claim-meta", text: `${claim.number} · ${formatCalendarDate(claim.date)} · ${labelFor(CATEGORIES, claim.category)}` }),
-          el("div", { class: "claim-desc", text: claim.description }),
-          claim.status === "declined"
-            ? el("div", { class: "claim-note declined", text: `Not approved${claim.decision?.by ? ` by ${claim.decision.by}` : ""}: ${claim.decision?.note || "no reason given"}. Fix it and resubmit, or withdraw it.` })
-            : null,
-          claim.status === "approved" && claim.decision?.note ? el("div", { class: "claim-note", text: `${claim.decision.by}: ${claim.decision.note}` }) : null,
-          claim.status === "paid"
-            ? el("div", { class: "claim-note paid", text: `Paid ${formatDate(claim.payment?.at)}${claim.payment?.reference ? ` · ${claim.payment.reference}` : ""}` })
-            : null
+          "header",
+          { class: "report-head" },
+          el(
+            "div",
+            {},
+            el("h2", { id: `report-${report.month}` }, `${report.label} report `, el("span", { class: `report-pill tone-${state.tone}`, text: state.label })),
+            el("p", { class: "report-sub", text: state.text })
+          ),
+          el(
+            "div",
+            { class: "report-side" },
+            el("div", { class: "report-total" }, el("span", { class: "money", text: formatMoney(report.totalCents) }), el("span", { class: "fine", text: plural(lines.length, "expense") })),
+            canSend
+              ? el("button", { type: "button", class: "btn btn-sm", text: `Send ${report.label} report`, onclick: () => sendReport(report, lines) })
+              : null
+          )
         ),
-        el(
-          "div",
-          { class: "claim-side" },
-          el("div", { class: "claim-amount", text: formatMoney(claim.amountCents) }),
-          statusBadge(claim.status),
-          editable
-            ? el(
-                "div",
-                { class: "claim-actions" },
-                el("button", { type: "button", class: "btn btn-secondary btn-sm", text: claim.status === "declined" ? "Fix & resubmit" : "Change", onclick: () => openForm(claim) }),
-                el("button", { type: "button", class: "btn btn-danger btn-sm", text: "Withdraw", onclick: () => withdraw(claim) })
-              )
+        lines.length
+          ? el("div", { class: "claim-list" }, lines.map((c) => claimRow(c, report)))
+          : report.state !== "locked"
+            ? el("p", { class: "report-empty muted" }, "No expenses on this report. ", el("button", { type: "button", class: "link-button", text: "Add one", onclick: () => openForm(null, report.month) }))
             : null
-        )
       );
-    }),
-    shown.length ? null : el("p", { class: "muted", text: "Nothing here." })
+    })
   );
+}
+
+async function sendReport(report, lines) {
+  const drafts = lines.filter((c) => c.status === "draft");
+  const flagged = drafts.filter((c) => c.flags?.length).length;
+  const ok = await confirmDialog({
+    title: `Send your ${report.label} report?`,
+    body:
+      `${plural(drafts.length, "expense")}, ${formatMoney(report.draftCents)}, go to an admin for approval. You can't change them after sending unless one is declined.` +
+      (flagged ? ` ${flagged === 1 ? "One has a policy warning" : `${flagged} have policy warnings`}; the admin will see ${flagged === 1 ? "it" : "them"}.` : "") +
+      (report.state === "late" ? ` It's late: it was due ${formatCalendarDate(report.due)}.` : ""),
+    confirmLabel: "Send report",
+    cancelLabel: "Not yet",
+  });
+  if (!ok) return;
+  try {
+    const result = await teamApi(`/api/reports/${report.month}/submit`, { method: "POST", body: {} });
+    toast(`${report.label} report sent: ${plural(result.sent, "expense")}, ${formatMoney(result.totalCents)}.`);
+    await load();
+  } catch (error) {
+    toast(error.message, { tone: "error", timeout: 8000 });
+    await load().catch(() => {});
+  }
 }
 
 /* ------------------------------------------------------------------- form */
@@ -190,56 +287,146 @@ function setReceipt(next, { changed = true } = {}) {
   $("#receipt-empty").hidden = Boolean(receipt);
   $("#receipt-remove").hidden = !receipt;
   preview.hidden = !receipt;
-  if (!receipt) return clear(preview);
-  clear(
-    preview,
-    receipt.type === "application/pdf" ? el("div", { class: "pdf", text: "PDF" }) : el("img", { src: receipt.url, alt: "Receipt" }),
-    el("div", {}, el("strong", { text: receipt.uploading ? "Uploading…" : "Receipt added" }), el("div", { class: "fine", text: receipt.note || "" }))
-  );
+  if (!receipt) clear(preview);
+  else
+    clear(
+      preview,
+      receipt.type === "application/pdf" ? el("div", { class: "pdf", text: "PDF" }) : el("img", { src: receipt.url, alt: "Receipt" }),
+      el("div", {}, el("strong", { text: receipt.uploading ? "Uploading…" : "Receipt added" }), el("div", { class: "fine", text: receipt.note || "" }))
+    );
+  updateChecks();
 }
 
-function openForm(claim) {
+/** Show only the detail fields the chosen category asks for. */
+function showCategoryFields() {
+  const category = $("#category").value;
+  for (const node of $$("[data-for]", form)) node.hidden = !node.dataset.for.split(" ").includes(category);
+  updateMarketHint();
+}
+
+function updateMarketHint() {
+  const category = $("#category").value;
+  const market = $("#d-market").value === "high" ? "high" : "standard";
+  const date = $("#date").value || me.today;
+  let text = `High-cost: ${HIGH_COST_MARKETS}.`;
+  if (category === "lodging") text = `Limit ${formatMoney(hotelLimitCents(date, market))} a night before taxes. ${text}`;
+  if (category === "travel-meals") text = `Limit ${formatMoney(POLICY.travelMealsPerDayCents[market])} a day for all meals. ${text}`;
+  if (category === "account-support") text = `Limit ${formatMoney(POLICY.accountSupportPerPersonCents[market])} a person, tax and tip included. ${text}`;
+  $("#market-hint").textContent = text;
+}
+
+function readDetails() {
+  const category = $("#category").value;
+  const details = {};
+  if (["lodging", "travel-meals", "account-support"].includes(category)) details.market = $("#d-market").value;
+  if (category === "airfare") details.longFlight = $("#d-long").checked;
+  if (category === "lodging") details.nights = Number($("#d-nights").value);
+  if (category === "account-support") {
+    details.account = $("#d-account").value;
+    details.attendees = $("#d-attendees").value;
+    details.guests = Number($("#d-guests").value);
+    details.objective = $("#d-objective").value;
+    details.result = $("#d-result").value;
+    details.nextAction = $("#d-next").value;
+    details.followUpDate = $("#d-follow").value;
+  }
+  if ($("#d-approved").value) {
+    details.approvedBy = $("#d-approved").value;
+    details.approvalNote = $("#d-approval-note").value;
+  }
+  return details;
+}
+
+function openForm(claim, month = null) {
   editing = claim;
   form.reset();
   clearFieldErrors(form);
   setAlert(alertBox, "");
+  const d = claim?.details ?? {};
   clear($("#category"), options(CATEGORIES, { placeholder: "Choose…", selected: claim?.category }));
+  clear($("#d-objective"), options(OBJECTIVES, { placeholder: "Choose…", selected: d.objective }));
+  clear($("#d-approved"), options(APPROVERS.map((name) => [name, name]), { placeholder: "No written approval", selected: d.approvedBy }));
   $("#date").max = me.today;
-  $("#date").value = claim?.date ?? me.today;
+  // "Add one" on an older report starts on that month's last day
+  const monthEnd = month && month < monthOf(me.today) ? new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0)).toISOString().slice(0, 10) : null;
+  $("#date").value = claim?.date ?? monthEnd ?? me.today;
   $("#amount").value = claim ? (claim.amountCents / 100).toFixed(2) : "";
   $("#merchant").value = claim?.merchant ?? "";
   $("#description").value = claim?.description ?? "";
+  $("#d-market").value = d.market === "high" ? "high" : "standard";
+  $("#d-nights").value = d.nights ?? 1;
+  $("#d-long").checked = d.longFlight === true;
+  $("#d-account").value = d.account ?? "";
+  $("#d-attendees").value = d.attendees ?? "";
+  $("#d-guests").value = d.guests ?? "";
+  $("#d-result").value = d.result ?? "";
+  $("#d-next").value = d.nextAction ?? "";
+  $("#d-follow").value = d.followUpDate ?? "";
+  $("#d-approval-note").value = d.approvalNote ?? "";
   receiptChanged = false;
   setReceipt(claim?.receipt ? { ...claim.receipt, url: `/api/receipts/${claim.receipt.id}` } : null, { changed: false });
-  $("#claim-drawer-title").textContent = claim ? `Change ${claim.number}` : "New expense";
-  submitButton.textContent = claim?.status === "declined" ? "Resubmit for approval" : claim ? "Save changes" : "Submit for approval";
-  updateBudgetWarning();
+  $("#claim-drawer-title").textContent = claim ? `Change ${claim.number}` : "Add expense";
+  showCategoryFields();
+  updateSubmitLabel();
+  updateChecks();
   drawer.open();
-  (claim ? $("#amount") : $("#amount")).focus();
+  $("#amount").focus();
+}
+
+function updateSubmitLabel() {
+  const month = monthOf($("#date").value || me.today);
+  submitButton.textContent =
+    editing?.status === "declined" ? "Resubmit for approval" : editing ? "Save changes" : `Add to ${monthLabel(month)} report`;
 }
 
 $("#new-claim").addEventListener("click", () => openForm(null));
 $("#new-claim-fab").addEventListener("click", () => openForm(null));
 
-/** Budget left in the period of this claim's date, if it's the current one. */
-function updateBudgetWarning() {
-  const box = $("#budget-warning");
-  const budget = me?.budget;
+/** Live checks: the policy's limits, and the budget left in this period. */
+function updateChecks() {
+  if (!me) return;
   const amount = parseMoney($("#amount").value);
   const date = $("#date").value;
+  const category = $("#category").value;
+
+  const policy = $("#policy-check");
+  policy.hidden = true;
+  if (amount && date && category) {
+    const sameDayMealsCents =
+      category === "travel-meals"
+        ? me.claims.filter((c) => c.category === "travel-meals" && c.date === date && c.id !== editing?.id && c.status !== "declined").reduce((n, c) => n + c.amountCents, 0)
+        : 0;
+    const flags = policyFlags({ category, amountCents: amount, date, details: readDetails(), receipt: receipt ? {} : null }, { sameDayMealsCents });
+    if (flags.length) {
+      clear(policy, el("strong", { text: "Check the T&E policy: " }), flags.join(". "), ". You can still add it; the admin will see this.");
+      policy.hidden = false;
+    }
+  }
+
+  const box = $("#budget-warning");
+  const budget = me.budget;
   box.hidden = true;
   if (!budget || !amount || !date) return;
   const { from, to } = periodRange(budget.period, me.today);
   if (date < from || date > to) return;
-  const before = editing && COUNTED_STATUSES.includes(editing.status) && editing.date >= from && editing.date <= to ? editing.amountCents : 0;
+  const before = editing && BUDGET_STATUSES.includes(editing.status) && editing.date >= from && editing.date <= to ? editing.amountCents : 0;
   const after = budget.usedCents - before + amount;
   if (after <= budget.amountCents) return;
-  box.textContent = `This puts you ${formatMoney(after - budget.amountCents)} over your ${formatMoney(budget.amountCents)} budget ${periodNoun(budget.period)}. You can still submit it; your manager will see that it's over.`;
+  box.textContent = `This puts you ${formatMoney(after - budget.amountCents)} over your ${formatMoney(budget.amountCents)} budget ${periodNoun(budget.period)}. You can still add it; the admin will see that it's over.`;
   box.hidden = false;
 }
 
-$("#amount").addEventListener("input", updateBudgetWarning);
-$("#date").addEventListener("change", updateBudgetWarning);
+$("#category").addEventListener("change", () => {
+  showCategoryFields();
+  updateChecks();
+});
+$("#date").addEventListener("change", () => {
+  updateMarketHint();
+  updateSubmitLabel();
+  updateChecks();
+});
+$("#d-market").addEventListener("change", updateMarketHint);
+form.addEventListener("input", updateChecks);
 $("#amount").addEventListener("blur", () => {
   const cents = parseMoney($("#amount").value);
   if (cents !== null) $("#amount").value = (cents / 100).toFixed(2);
@@ -349,11 +536,12 @@ form.addEventListener("submit", async (event) => {
   if (uploading) return toast("Wait for the receipt to finish uploading.");
 
   const amountCents = parseMoney($("#amount").value);
-  if (!receipt && amountCents > RECEIPT_REQUIRED_OVER_CENTS) {
+  const category = $("#category").value;
+  if (!receipt && (amountCents > POLICY.itemizedReceiptOverCents || category === "account-support")) {
     const go = await confirmDialog({
-      title: "Submit without a receipt?",
-      body: `Anything over ${formatMoney(RECEIPT_REQUIRED_OVER_CENTS)} needs a receipt, and your manager may decline it without one. Add a photo of the receipt if you have it.`,
-      confirmLabel: "Submit anyway",
+      title: "Add it without a receipt?",
+      body: `${category === "account-support" ? "Account support always needs" : `Anything over ${formatMoney(POLICY.itemizedReceiptOverCents)} needs`} an itemized receipt, and it may be declined without one. Add a photo of the receipt if you have it.`,
+      confirmLabel: "Add it anyway",
       cancelLabel: "Add a receipt",
     });
     if (!go) return;
@@ -363,8 +551,9 @@ form.addEventListener("submit", async (event) => {
     date: $("#date").value,
     amount: $("#amount").value,
     merchant: $("#merchant").value,
-    category: $("#category").value,
+    category,
     description: $("#description").value,
+    details: readDetails(),
   };
   if (!editing || receiptChanged) body.receiptId = receipt?.id ?? null;
 
@@ -375,7 +564,7 @@ form.addEventListener("submit", async (event) => {
       toast(editing.status === "declined" ? `${editing.number} resubmitted for approval.` : `${editing.number} saved.`);
     } else {
       const { claim } = await teamApi("/api/claims", { method: "POST", body });
-      toast(`${claim.number} submitted for approval.`);
+      toast(`${claim.number} added to your ${monthLabel(monthOf(claim.date))} report. Send the report when the month's done.`);
     }
     drawer.close();
     await load();
@@ -389,15 +578,15 @@ form.addEventListener("submit", async (event) => {
 
 async function withdraw(claim) {
   const ok = await confirmDialog({
-    title: `Withdraw ${claim.number}?`,
-    body: `${formatMoney(claim.amountCents)} at ${claim.merchant} will be taken off your expenses, with its receipt.`,
-    confirmLabel: "Withdraw it",
+    title: `Remove ${claim.number}?`,
+    body: `${formatMoney(claim.amountCents)} at ${claim.merchant} will be taken off your report, with its receipt.`,
+    confirmLabel: "Remove it",
     danger: true,
   });
   if (!ok) return;
   try {
     await teamApi(`/api/claims/${claim.id}`, { method: "DELETE" });
-    toast(`${claim.number} withdrawn.`);
+    toast(`${claim.number} removed.`);
     await load();
   } catch (error) {
     toast(error.message, { tone: "error" });

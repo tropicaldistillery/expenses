@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="robots" content="noindex, nofollow">
-  <title>My expenses · Tropical Distillery Expenses</title>
+  <title>My expense reports · Tropical Distillery Expenses</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Josefin+Sans:wght@700&family=Inter:wght@400;500;600;700&display=swap">
@@ -37,24 +37,21 @@
     </div>
   </header>
 
-  <button type="button" class="fab" id="new-claim-fab" aria-label="New expense"><span aria-hidden="true">+</span></button>
+  <button type="button" class="fab" id="new-claim-fab" aria-label="Add expense"><span aria-hidden="true">+</span></button>
 
   <main class="page" id="main">
     <div class="page-head">
       <div>
         <p class="eyebrow">Team expenses</p>
-        <h1>My expenses</h1>
-        <p class="muted">Submit what you spent for work, with a photo of the receipt. You'll get an email when it's approved and when it's paid.</p>
+        <h1>My expense reports</h1>
+        <p class="muted">Add expenses as you go, with a photo of the receipt. Each month's report is due on the 5th of the next month: send it once and an admin approves it. Late reports are accepted for 30 days; after that an admin has to reopen them.</p>
       </div>
-      <button type="button" class="btn" id="new-claim">New expense</button>
+      <button type="button" class="btn" id="new-claim">Add expense</button>
     </div>
 
     <div class="kpis kpis-4" id="summary" aria-live="polite"></div>
 
-    <div class="toolbar">
-      <div class="chips" id="filters" role="group" aria-label="Show"></div>
-    </div>
-    <div class="claim-list" id="claims">
+    <div class="report-list" id="claims">
       <div class="card skeleton claim-skel"></div>
       <div class="card skeleton claim-skel"></div>
     </div>
@@ -62,7 +59,7 @@
 
   <aside class="drawer" id="claim-drawer" aria-labelledby="claim-drawer-title" hidden>
     <div class="drawer-head">
-      <h2 id="claim-drawer-title">New expense</h2>
+      <h2 id="claim-drawer-title">Add expense</h2>
       <button type="button" class="btn btn-secondary btn-sm" data-close>Close</button>
     </div>
     <form class="drawer-body" id="claim-form" novalidate>
@@ -80,7 +77,7 @@
             </div>
             <input type="hidden" name="receipt">
           </div>
-          <p class="hint">Required for anything over $75. Photos are shrunk before they upload.</p>
+          <p class="hint">An itemized receipt is needed for anything over $25 and for all account support. Photos are shrunk before they upload.</p>
         </div>
         <div class="field span-3">
           <label for="amount">Amount</label>
@@ -98,15 +95,80 @@
           <label for="category">Category</label>
           <select id="category" name="category" required></select>
         </div>
-        <div class="field span-6">
-          <label for="description">What for</label>
-          <textarea id="description" name="description" rows="3" maxlength="1000" placeholder="The event, account or trip, and who was there for meals." required></textarea>
+        <div class="field span-3" data-for="lodging travel-meals account-support" hidden>
+          <label for="d-market">Market</label>
+          <select id="d-market" name="details.market">
+            <option value="standard">Standard market</option>
+            <option value="high">High-cost market</option>
+          </select>
+          <p class="hint" id="market-hint"></p>
         </div>
+        <div class="field span-3" data-for="lodging" hidden>
+          <label for="d-nights">Nights</label>
+          <input id="d-nights" name="details.nights" type="number" inputmode="numeric" min="1" max="60" step="1" value="1">
+        </div>
+        <div class="field span-6" data-for="airfare" hidden>
+          <label class="check"><input id="d-long" name="details.longFlight" type="checkbox"> West Coast, or over 4 hours each way</label>
+          <p class="hint">Round-trip limit: $500, or $650 for West Coast and long flights. Book at least 21 days out, economy only.</p>
+        </div>
+        <div class="field span-6">
+          <label for="description">Business purpose</label>
+          <textarea id="description" name="description" rows="3" maxlength="1000" placeholder="The trip, market or account, and what it was for. &ldquo;Business meeting&rdquo; or &ldquo;market work&rdquo; isn't enough." required></textarea>
+        </div>
+        <fieldset class="span-6 detail-set" data-for="account-support" hidden>
+          <legend>Account support details</legend>
+          <div class="form-grid">
+            <div class="field span-4">
+              <label for="d-account">Account and venue</label>
+              <input id="d-account" name="details.account" type="text" maxlength="160" autocomplete="off" placeholder="e.g. Bern's Steak House, Tampa">
+            </div>
+            <div class="field span-2">
+              <label for="d-guests">People</label>
+              <input id="d-guests" name="details.guests" type="number" inputmode="numeric" min="1" max="200" step="1">
+              <p class="hint">Counting Tropical staff</p>
+            </div>
+            <div class="field span-6">
+              <label for="d-attendees">Who attended</label>
+              <textarea id="d-attendees" name="details.attendees" rows="2" maxlength="600" placeholder="Names and roles, e.g. Sam (bar manager), Ana (bartender)"></textarea>
+            </div>
+            <div class="field span-6">
+              <label for="d-objective">Objective</label>
+              <select id="d-objective" name="details.objective"></select>
+            </div>
+            <div class="field span-6">
+              <label for="d-result">Result</label>
+              <textarea id="d-result" name="details.result" rows="2" maxlength="600" placeholder="What came of it"></textarea>
+            </div>
+            <div class="field span-4">
+              <label for="d-next">Next action</label>
+              <input id="d-next" name="details.nextAction" type="text" maxlength="300" autocomplete="off">
+            </div>
+            <div class="field span-2">
+              <label for="d-follow">Follow-up date</label>
+              <input id="d-follow" name="details.followUpDate" type="date">
+            </div>
+          </div>
+        </fieldset>
+        <fieldset class="span-6 detail-set">
+          <legend>Written approval</legend>
+          <p class="hint">Flights, anything over $500, and spending over a policy limit need written approval from Allie, Maurkice or Mike Pouncey before you spend.</p>
+          <div class="form-grid">
+            <div class="field span-3">
+              <label for="d-approved">Approved by</label>
+              <select id="d-approved" name="details.approvedBy"></select>
+            </div>
+            <div class="field span-3">
+              <label for="d-approval-note">When and how</label>
+              <input id="d-approval-note" name="details.approvalNote" type="text" maxlength="300" autocomplete="off" placeholder="e.g. Email, Dec 1">
+            </div>
+          </div>
+        </fieldset>
+        <div class="span-6 budget-warning" id="policy-check" hidden></div>
         <div class="span-6 budget-warning" id="budget-warning" hidden></div>
       </div>
     </form>
     <div class="drawer-foot">
-      <button type="submit" form="claim-form" class="btn btn-block" id="claim-submit">Submit for approval</button>
+      <button type="submit" form="claim-form" class="btn btn-block" id="claim-submit">Add to report</button>
     </div>
   </aside>
 

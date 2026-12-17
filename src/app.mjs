@@ -27,10 +27,15 @@ import {
   decideClaims,
   deleteOwnClaim,
   editOwnClaim,
+  migrate,
+  overdueReports,
   ownView,
   payClaims,
   readClaimInput,
+  reopenReport,
+  reportsFor,
   spendingReport,
+  submitReport,
 } from "./expenses.mjs";
 import { createQuickBooks } from "./quickbooks.mjs";
 import { EXTENSION, MAX_RECEIPT_BYTES, RECEIPT_ID_RE, newReceiptId, receiptType } from "./receipts.mjs";
@@ -55,7 +60,7 @@ import {
   teamState,
   updatePerson,
 } from "./team.mjs";
-import { STATUSES, budgetStatus } from "../public/assets/shared.js";
+import { STATUSES, budgetStatus, claimFlags } from "../public/assets/shared.js";
 import { ValidationError, cleanLine, isIsoDate, isValidEmail, normalizeEmail, todayIn } from "./validation.mjs";
 import { randomBytes } from "node:crypto";
 
@@ -180,6 +185,7 @@ export function safeNext(value) {
  */
 export async function createApp({ store, config, notify = () => {}, mailer = null, clock = () => new Date() }) {
   const initial = await store.read();
+  if (!initial.reports || initial.claims.some((c) => !c.details)) await store.mutate((db) => migrate(db));
   const secret = config.sessionSecret || initial.meta.sessionSecret;
   const adminPassword = String(config.adminPassword || "");
   const adminFingerprint = adminPassword ? credentialFingerprint(secret, `admin:${adminPassword}`) : null;
@@ -496,12 +502,17 @@ export async function createApp({ store, config, notify = () => {}, mailer = nul
     const person = await personFor(user);
     const db = await store.read();
     const mine = db.claims.filter((c) => c.personId === person.id);
+    const now = today();
     sendJson(res, 200, {
       ok: true,
       user: { ...user, isAdmin: person.isAdmin === true },
-      today: today(),
-      budget: budgetStatus(person.budget, mine, today()),
-      claims: mine.slice().reverse().map(ownView),
+      today: now,
+      budget: budgetStatus(person.budget, mine, now),
+      reports: reportsFor(db, person.id, now),
+      claims: mine
+        .slice()
+        .reverse()
+        .map((c) => ({ ...ownView(c), flags: c.status === "paid" ? [] : claimFlags(c, { others: mine, today: now }) })),
     });
   }
 
@@ -515,10 +526,9 @@ export async function createApp({ store, config, notify = () => {}, mailer = nul
     const receipt = await ownReceipt(input.receiptId, person.id);
     const at = clock().toISOString();
     const { claim, flags } = await store.mutate((db) => {
-      const created = createClaim(db, person, input, { at, prefix: claimPrefix, receipt });
+      const created = createClaim(db, person, input, { at, today: today(), prefix: claimPrefix, receipt });
       return { claim: created, flags: flagsFor(created, db) };
     });
-    notify("claim.submitted", claim, { flags });
     const db = await store.read();
     const mine = db.claims.filter((c) => c.personId === person.id);
     sendJson(res, 201, { ok: true, claim: ownView(claim), budget: budgetStatus(person.budget, mine, today()) });
@@ -532,12 +542,33 @@ export async function createApp({ store, config, notify = () => {}, mailer = nul
     const receipt = "receiptId" in body ? await ownReceipt(input.receiptId, person.id) : undefined;
     const at = clock().toISOString();
     const { claim, resubmitted, oldReceiptId, flags } = await store.mutate((db) => {
-      const result = editOwnClaim(db, person, params[0], input, { at, receipt });
+      const result = editOwnClaim(db, person, params[0], input, { at, today: today(), receipt });
       return { ...result, flags: flagsFor(result.claim, db) };
     });
     if (oldReceiptId) await store.deleteReceipt(oldReceiptId).catch(() => {});
     if (resubmitted) notify("claim.resubmitted", claim, { flags });
     sendJson(res, 200, { ok: true, claim: ownView(claim) });
+  }
+
+  async function sendReport({ res, user, params }) {
+    const person = await personFor(user);
+    const at = clock().toISOString();
+    const { lines, late, due, flags } = await store.mutate((db) => {
+      const result = submitReport(db, person, params[0], { at, today: today() });
+      return { ...result, flags: [...new Set(result.lines.flatMap((c) => flagsFor(c, db)))] };
+    });
+    notify("report.submitted", lines[0], { lines, flags, late, due });
+    sendJson(res, 200, { ok: true, sent: lines.length, totalCents: lines.reduce((n, c) => n + c.amountCents, 0), late });
+  }
+
+  /** Decision emails: one per person, listing every line decided at once. */
+  function notifyGrouped(event, claims) {
+    const byPerson = new Map();
+    for (const claim of claims) byPerson.set(claim.personId, [...(byPerson.get(claim.personId) ?? []), claim]);
+    for (const lines of byPerson.values()) {
+      if (lines.length === 1) notify(`claim.${event}`, lines[0]);
+      else notify(`claims.${event}`, lines[0], { lines });
+    }
   }
 
   async function withdrawClaim({ res, user, params }) {
@@ -559,8 +590,10 @@ export async function createApp({ store, config, notify = () => {}, mailer = nul
     const person = url.searchParams.get("person");
     const from = dateParam(url, "from");
     const to = dateParam(url, "to");
+    // Lines on a report not sent yet are the employee's own until it's sent.
     return db.claims.filter(
       (c) =>
+        c.status !== "draft" &&
         (!status || !STATUSES.some((s) => s.id === status) || c.status === status) &&
         (!person || c.personId === person) &&
         (!from || c.date >= from) &&
@@ -609,6 +642,7 @@ export async function createApp({ store, config, notify = () => {}, mailer = nul
     ["POST", "/api/claims", "team", submitClaim],
     ["PUT", new RegExp(`^/api/claims/${ID}$`), "team", changeClaim],
     ["DELETE", new RegExp(`^/api/claims/${ID}$`), "team", withdrawClaim],
+    ["POST", /^\/api\/reports\/(\d{4}-\d{2})\/submit$/, "team", sendReport],
 
     // Admin session
     ["POST", "/api/admin/session", "admin-signin", adminSignIn],
@@ -620,7 +654,12 @@ export async function createApp({ store, config, notify = () => {}, mailer = nul
     ["GET", "/api/admin/claims", "admin", async ({ res, url }) => {
       const db = await store.read();
       const now = today();
-      sendJson(res, 200, { ok: true, today: now, claims: adminClaims(db, url).reverse().map((c) => ({ ...adminView(c, db, { today: now }), qbo: qbo.claimView(c, db) })) });
+      sendJson(res, 200, {
+        ok: true,
+        today: now,
+        claims: adminClaims(db, url).reverse().map((c) => ({ ...adminView(c, db, { today: now }), qbo: qbo.claimView(c, db) })),
+        overdue: overdueReports(db, now),
+      });
     }],
 
     ["GET", "/api/admin/claims.csv", "admin", async ({ res, url }) => {
@@ -641,7 +680,7 @@ export async function createApp({ store, config, notify = () => {}, mailer = nul
         notOwnClaims(db, body.ids, admin, "approve, decline or reopen");
         return decideClaims(db, body.ids, String(body.status ?? ""), { note: body.note, by: admin.name, at });
       });
-      for (const claim of changed) if (claim.status !== "submitted") notify(`claim.${claim.status}`, claim);
+      for (const status of ["approved", "declined"]) notifyGrouped(status, changed.filter((c) => c.status === status));
       qbo.syncSoon(changed.map((c) => c.id));
       sendJson(res, 200, { ok: true, changed: changed.length });
     }],
@@ -654,9 +693,16 @@ export async function createApp({ store, config, notify = () => {}, mailer = nul
         notOwnClaims(db, body.ids, admin, "mark paid");
         return payClaims(db, body.ids, { reference: body.reference, by: admin.name, at });
       });
-      for (const claim of paid) notify("claim.paid", claim);
+      notifyGrouped("paid", paid);
       qbo.syncSoon(paid.map((c) => c.id));
       sendJson(res, 200, { ok: true, paid: paid.length, totalCents: paid.reduce((n, c) => n + c.amountCents, 0) });
+    }],
+
+    // { personId, month }: let someone send a report more than 30 days late
+    ["POST", "/api/admin/reports/reopen", "admin", async ({ req, res, admin }) => {
+      const body = await readJson(req);
+      const report = await store.mutate((db) => reopenReport(db, String(body.personId ?? ""), String(body.month ?? ""), { by: admin.name, at: clock().toISOString() }));
+      sendJson(res, 200, { ok: true, report });
     }],
 
     ["GET", "/api/admin/spending", "admin", async ({ res, url }) => {

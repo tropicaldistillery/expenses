@@ -124,7 +124,7 @@ describe("shared rules", () => {
     const twin = { ...claim, id: "b", number: "EX-2", status: "submitted" };
     const flags = claimFlags(claim, { others: [twin], today: "2026-12-15", budget: { over: true, period: "month", usedCents: 600, amountCents: 500 } });
     assert.equal(flags.length, 4);
-    assert.match(flags.join(" | "), /No receipt on a claim over \$75\.00/);
+    assert.match(flags.join(" | "), /No receipt: needs an itemized receipt over \$25\.00/);
     assert.match(flags.join(" | "), /duplicate of EX-2/);
     assert.match(flags.join(" | "), /over 90 days/);
     assert.match(flags.join(" | "), /Over budget this month by \$1\.00/);
@@ -136,7 +136,7 @@ describe("shared rules", () => {
     );
     assert.deepEqual(rows, [
       { email: "jane@td.com", name: "Jane Smith", amountCents: 120000, period: "quarter" },
-      { email: "luis@td.com", name: "", amountCents: 50000, period: "month" },
+      { email: "luis@td.com", name: "", amountCents: 50000, period: "year" }, // budgets are annual unless a period is given
     ]);
     assert.equal(invalid.length, 2);
   });
@@ -144,7 +144,7 @@ describe("shared rules", () => {
   test("CSV defuses formulas", () => {
     assert.equal(csvCell("=SUM(A1)"), `"'=SUM(A1)"`);
     assert.equal(csvCell('say "hi"'), `"say ""hi"""`);
-    assert.match(claimsToCsv([]), /^"Claim","Status"/);
+    assert.match(claimsToCsv([]), /^"Claim","Report","Status"/);
   });
 });
 
@@ -228,29 +228,45 @@ describe("the app", () => {
     assert.equal(missing.status, 400);
     assert.ok(missing.json.fieldErrors.date && missing.json.fieldErrors.amount && missing.json.fieldErrors.merchant);
     // someone else's receipt can't be attached
-    assert.equal((await luis.post("/api/claims", { date: "2026-12-10", amount: "10", merchant: "X", category: "meals", description: "x", receiptId })).status, 400);
+    assert.equal((await luis.post("/api/claims", { date: "2026-12-10", amount: "10", merchant: "X", category: "travel-meals", description: "x", receiptId })).status, 400);
+    // the policy's own words aren't a business reason, and account support needs its details
+    const vague = await jane.post("/api/claims", { date: "2026-12-10", amount: "80", merchant: "Bern's", category: "account-support", description: "Good meeting" });
+    assert.ok(vague.json.fieldErrors.description && vague.json.fieldErrors["details.account"] && vague.json.fieldErrors["details.objective"]);
 
-    const r = await jane.post("/api/claims", { date: "2026-12-10", amount: "$420.00", merchant: "Delta", category: "travel", description: "Flight to Tampa for the Bern's tasting", receiptId });
+    const r = await jane.post("/api/claims", { date: "2026-12-10", amount: "$420.00", merchant: "Delta", category: "airfare", description: "Flight to Tampa for the Bern's tasting", details: { approvedBy: "Allie", approvalNote: "Text 12/1" }, receiptId });
     assert.equal(r.status, 201, r.text);
     assert.equal(r.json.claim.number, "EX-1001");
     assert.equal(r.json.budget.leftCents, 8000);
     claimId = r.json.claim.id;
 
-    const second = await jane.post("/api/claims", { date: "2026-12-11", amount: "120", merchant: "Publix", category: "event-supplies", description: "Ice and cups for the tasting" });
-    assert.equal(second.status, 201);
-    const last = sent.at(-1);
-    assert.equal(last.event, "claim.submitted");
-    assert.ok(last.flags.some((f) => /No receipt on a claim over/.test(f)));
-    assert.ok(last.flags.some((f) => /Over budget this month by \$40\.00/.test(f)));
+    const second = await jane.post("/api/claims", { date: "2026-12-11", amount: "120", merchant: "Bern's Steak House", category: "account-support", description: "Bar staff training on the new rum", details: { account: "Bern's, Tampa", attendees: "Sam (bar manager), Ana (bartender)", guests: 3, objective: "train-staff", result: "Staff trained; rum on the back bar", nextAction: "Check the cocktail menu draft", followUpDate: "2027-01-10", market: "standard" } });
+    assert.equal(second.status, 201, second.text);
+    assert.equal(second.json.claim.status, "draft");
+    assert.equal(sent.length, 0, "nothing goes out until the report is sent");
+    assert.equal((await admin.get("/api/admin/claims")).json.claims.length, 0, "admins don't see a report before it's sent");
 
-    const me = await jane.get("/api/me");
+    let me = await jane.get("/api/me");
     assert.equal(me.json.claims.length, 2);
     assert.equal(me.json.budget.over, true);
+    const december = me.json.reports.find((rep) => rep.month === "2026-12");
+    assert.deepEqual([december.due, december.state, december.draftCount], ["2027-01-05", "open", 2]);
+    assert.ok(me.json.claims.find((c) => c.merchant === "Bern's Steak House").flags.some((f) => /itemized receipt/.test(f)));
+
+    const sentReport = await jane.post("/api/reports/2026-12/submit", {});
+    assert.equal(sentReport.status, 200, sentReport.text);
+    assert.equal(sentReport.json.sent, 2);
+    const last = sent.at(-1);
+    assert.equal(last.event, "report.submitted");
+    assert.ok(last.flags.some((f) => /Account support needs an itemized receipt/.test(f)));
+    assert.ok(last.flags.some((f) => /Over budget this month by \$40\.00/.test(f)));
+    assert.equal((await jane.post("/api/reports/2026-12/submit", {})).status, 409, "nothing new to send");
+    me = await jane.get("/api/me");
+    assert.ok(me.json.claims.every((c) => c.status === "submitted"));
     assert.equal((await luis.get("/api/me")).json.claims.length, 0, "each person sees only their own");
   });
 
   test("employees can't touch each other's claims", async () => {
-    assert.equal((await luis.put(`/api/claims/${claimId}`, { date: "2026-12-10", amount: "1", merchant: "x", category: "meals", description: "x" })).status, 404);
+    assert.equal((await luis.put(`/api/claims/${claimId}`, { date: "2026-12-10", amount: "1", merchant: "x", category: "travel-meals", description: "x" })).status, 404);
     assert.equal((await luis.del(`/api/claims/${claimId}`)).status, 404);
     assert.equal((await jane.get("/api/admin/claims")).status, 401, "employees aren't admins");
   });
@@ -267,7 +283,7 @@ describe("the app", () => {
     assert.equal(sent.at(-1).event, "claim.declined");
 
     const up = await jane.request("POST", "/api/receipts", { raw: PNG, type: "image/png" });
-    const fixed = await jane.put(`/api/claims/${claimId}`, { date: "2026-12-10", amount: "420", merchant: "Delta", category: "travel", description: "Flight to Tampa, with boarding pass", receiptId: up.json.receipt.id });
+    const fixed = await jane.put(`/api/claims/${claimId}`, { date: "2026-12-10", amount: "420", merchant: "Delta", category: "airfare", description: "Flight to Tampa, with boarding pass", details: { approvedBy: "Allie" }, receiptId: up.json.receipt.id });
     assert.equal(fixed.status, 200, fixed.text);
     assert.equal(fixed.json.claim.status, "submitted");
     assert.equal(sent.at(-1).event, "claim.resubmitted");
@@ -275,7 +291,7 @@ describe("the app", () => {
 
     const approve = await admin.post("/api/admin/claims/decide", { ids: [claimId], status: "approved" });
     assert.equal(approve.json.changed, 1);
-    assert.equal((await jane.put(`/api/claims/${claimId}`, { date: "2026-12-10", amount: "1", merchant: "x", category: "meals", description: "x" })).status, 409, "approved claims are locked");
+    assert.equal((await jane.put(`/api/claims/${claimId}`, { date: "2026-12-10", amount: "1", merchant: "x", category: "travel-meals", description: "x" })).status, 409, "approved claims are locked");
 
     const all = (await admin.get("/api/admin/claims")).json.claims;
     const other = all.find((c) => c.number === "EX-1002");
@@ -298,10 +314,35 @@ describe("the app", () => {
     assert.equal(row.byStatus.paid, 42000);
     assert.equal(row.byStatus.submitted, 12000);
     assert.equal(row.budget.over, true);
-    assert.equal(r.json.byCategory.travel, 42000);
+    assert.equal(r.json.byCategory.airfare, 42000);
     const csv = await admin.get("/api/admin/claims.csv");
     assert.match(csv.headers.get("content-type"), /text\/csv/);
-    assert.match(csv.text, /"EX-1001","Paid","Jane Smith","jane@td.com","2026-12-10","Delta"/);
+    assert.match(csv.text, /"EX-1001","December 2026","Paid","Jane Smith","jane@td.com","2026-12-10","Delta"/);
+  });
+
+  test("a report more than 30 days late locks until an admin reopens it", async () => {
+    // Today is Dec 15: October's report was due Nov 5 and closed Dec 5.
+    const october = { date: "2026-10-20", amount: "45", merchant: "Shell", category: "ground-transportation", description: "Fuel for the Naples market day" };
+    const locked = await jane.post("/api/claims", october);
+    assert.equal(locked.status, 409);
+    assert.match(locked.json.error, /October 2026 report closed/);
+
+    // November's was due Dec 5: late, but still accepted, and admins see it overdue
+    const nov = await jane.post("/api/claims", { ...october, date: "2026-11-20" });
+    assert.equal(nov.status, 201, nov.text);
+    const overdue = (await admin.get("/api/admin/claims")).json.overdue;
+    assert.deepEqual(overdue.map((o) => [o.month, o.state]), [["2026-11", "late"]]);
+
+    assert.equal((await jane.post("/api/admin/reports/reopen", { personId: janeId, month: "2026-10" })).status, 401);
+    const reopen = await admin.post("/api/admin/reports/reopen", { personId: janeId, month: "2026-10" });
+    assert.equal(reopen.status, 200, reopen.text);
+    assert.equal((await jane.post("/api/claims", october)).status, 201);
+    const sentLate = await jane.post("/api/reports/2026-10/submit", {});
+    assert.equal(sentLate.json.late, true);
+    assert.equal(sent.at(-1).event, "report.submitted");
+    // once sent, it locks again
+    assert.equal((await jane.post("/api/claims", october)).status, 409);
+    assert.equal((await jane.post("/api/reports/2026-11/submit", {})).json.late, true);
   });
 
   test("budgets load from a pasted spreadsheet", async () => {
@@ -322,11 +363,14 @@ describe("the app", () => {
     assert.equal(add.json.added[0].budget.amountCents, 30000);
   });
 
-  test("an employee withdraws a waiting claim; removing someone signs them out", async () => {
+  test("an employee removes a declined expense; removing someone signs them out", async () => {
     const claims = (await jane.get("/api/me")).json.claims;
     const waiting = claims.find((c) => c.status === "submitted");
+    const count = claims.length;
+    assert.equal((await jane.del(`/api/claims/${waiting.id}`)).status, 409, "a sent report's lines stay unless declined");
+    await admin.post("/api/admin/claims/decide", { ids: [waiting.id], status: "declined", note: "Duplicate" });
     assert.equal((await jane.del(`/api/claims/${waiting.id}`)).status, 200);
-    assert.equal((await jane.get("/api/me")).json.claims.length, 1);
+    assert.equal((await jane.get("/api/me")).json.claims.length, count - 1);
 
     assert.equal((await admin.del(`/api/admin/team/${luisId}`)).status, 200);
     assert.equal((await luis.get("/api/me")).status, 401);

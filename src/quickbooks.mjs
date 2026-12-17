@@ -42,18 +42,12 @@ export class QuickBooksError extends Error {
 
 // Words to look for in account names (and QuickBooks' detail types), best first.
 const HINTS = {
-  travel: [/airfare|air travel/i, /^travel$/i, /travel(?!.*meal)/i, /TravelExpenses/],
+  airfare: [/airfare|air travel/i, /^travel$/i, /travel(?!.*meal)/i, /TravelExpenses/],
   lodging: [/lodging|hotel/i, /^travel$/i, /travel(?!.*meal)/i],
-  meals: [/meals?\b(?!.*entertain)/i, /TravelMeals/, /meal/i],
-  mileage: [/mileage/i, /vehicle|auto|car\b/i, /travel/i],
-  "client-entertainment": [/entertain/i, /EntertainmentMeals|Entertainment/, /meal/i],
-  "event-supplies": [/event/i, /sampl|tasting|promotion/i, /marketing|advertis/i, /PromotionalMeals|AdvertisingPromotional/],
-  "parking-tolls": [/parking|toll/i, /vehicle|auto/i, /travel/i],
-  office: [/office (supplies|expense)/i, /office/i, /SuppliesMaterials|OfficeGeneralAdministrativeExpenses/],
-  "phone-internet": [/phone|telephone|internet|mobile|cell/i, /utilit/i],
-  software: [/software|subscription|saas/i, /dues/i, /computer/i],
-  training: [/training|education|conference|seminar|continuing/i],
-  other: [/reimburs/i, /^other|miscellaneous|misc\b/i],
+  "travel-meals": [/travel.*meal|TravelMeals/i, /meals?\b(?!.*entertain)/i, /meal/i],
+  "ground-transportation": [/ground|transportation|rideshare|rental car|mileage|parking|toll/i, /vehicle|auto\b/i, /^travel$/i, /travel(?!.*meal)/i],
+  "account-support": [/account support|entertain/i, /EntertainmentMeals|Entertainment|PromotionalMeals/, /sampl|tasting|promotion|marketing|advertis/i, /AdvertisingPromotional/],
+  "other-travel": [/^travel$/i, /travel(?!.*meal)/i, /reimburs/i],
 };
 
 /** The likeliest expense account for each category, from the account list. */

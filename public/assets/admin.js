@@ -20,13 +20,14 @@ import {
   statusBadge,
   toast,
 } from "./core.js";
-import { BUDGET_PERIODS, CATEGORIES, STATUSES, TRANSITIONS, formatMoney, labelFor, periodNoun, periodRange } from "./shared.js";
+import { BUDGET_PERIODS, CATEGORIES, OBJECTIVES, STATUSES, TRANSITIONS, formatMoney, labelFor, monthLabel, monthOf, periodNoun, periodRange } from "./shared.js";
 
 const state = {
   admin: null,
   emailOn: false,
   today: "",
   claims: [],
+  overdue: [], // reports past due with lines not sent
   people: [],
   tab: "review",
   selected: { review: new Set(), pay: new Set() },
@@ -136,6 +137,7 @@ async function load() {
   const [claims, team, qbo] = await Promise.all([adminApi("/api/admin/claims"), adminApi("/api/admin/team"), adminApi("/api/admin/quickbooks")]);
   state.qbo = qbo;
   state.claims = claims.claims;
+  state.overdue = claims.overdue ?? [];
   state.today = claims.today;
   state.people = team.people;
   for (const set of Object.values(state.selected)) {
@@ -307,7 +309,7 @@ function claimTable(claims, { selectable = null, showStatus = false } = {}) {
               : null,
             el("td", {}, el("strong", { text: c.number })),
             el("td", {}, c.requester.name, c.onTeam ? null : el("div", { class: "fine", text: "No longer on the team" })),
-            el("td", { text: formatCalendarDate(c.date) }),
+            el("td", {}, el("div", { text: formatCalendarDate(c.date) }), el("div", { class: "fine" }, `${monthLabel(c.month ?? monthOf(c.date))} report`, c.late ? el("span", { class: "flag late-tag", text: "Late" }) : null)),
             el("td", {}, el("div", { text: c.merchant }), el("div", { class: "fine", text: c.description.length > 90 ? `${c.description.slice(0, 90)}…` : c.description }), flagList(c)),
             el("td", { class: "small", text: labelFor(CATEGORIES, c.category) }),
             el("td", {}, receiptLink(c)),
@@ -449,16 +451,107 @@ function bulkBar(key, actions) {
 function renderReview() {
   const waiting = state.claims.filter((c) => c.status === "submitted").sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const panel = $("#panel-review");
-  if (!waiting.length) return clear(panel, empty("Nothing to approve", "New claims show up here as people submit them."));
+  const reports = overduePanel();
+  if (!waiting.length) return clear(panel, reports, empty("Nothing to approve", "Expenses show up here when people send their monthly reports, due on the 5th."));
   clear(
     panel,
-    el("p", { class: "muted", text: "Oldest first. Click a claim to see the receipt and its history." }),
+    reports,
+    el("p", { class: "muted", text: "Oldest first. Click an expense to see the receipt, its policy details and its history." }),
     bulkBar("review", [
       ["Approve", (ids) => decide(ids, "approved")],
       ["Decline", (ids) => decide(ids, "declined"), "btn-danger solid"],
     ]),
     claimTable(waiting, { selectable: "review" })
   );
+}
+
+/* --------------------------------------------------------------- reports */
+
+/** Reports past due that haven't been sent, and reopening closed ones. */
+function overduePanel() {
+  const rows = state.overdue;
+  const table = rows.length
+    ? el(
+        "div",
+        { class: "card table-wrap" },
+        el(
+          "table",
+          { class: "table" },
+          el("thead", {}, el("tr", {}, el("th", { text: "Employee" }), el("th", { text: "Report" }), el("th", { text: "Where it stands" }), el("th", { class: "num", text: "Not sent" }), el("th", {}))),
+          el(
+            "tbody",
+            {},
+            rows.map((r) =>
+              el(
+                "tr",
+                {},
+                el("td", {}, el("strong", { text: r.name }), el("div", { class: "fine", text: r.email })),
+                el("td", { text: r.label }),
+                el(
+                  "td",
+                  { class: "small" },
+                  r.state === "locked"
+                    ? el("span", { class: "field-error", text: `Closed ${formatCalendarDate(r.lastDay)}` })
+                    : r.reopened
+                      ? "Reopened, waiting for them to send it"
+                      : `Due ${formatCalendarDate(r.due)}; closes ${formatCalendarDate(r.lastDay)}`
+                ),
+                el("td", { class: "num" }, el("strong", { text: formatMoney(r.totalCents) }), el("div", { class: "fine", text: plural(r.lines, "expense") })),
+                el("td", { class: "num" }, r.state === "locked" ? el("button", { type: "button", class: "btn btn-secondary btn-sm", text: "Reopen", onclick: () => reopen(r.personId, r.month, r.name) }) : null)
+              )
+            )
+          )
+        )
+      )
+    : null;
+
+  // Reopen any month for anyone, e.g. for an expense they never added in time.
+  const person = el("select", { id: "reopen-person", "aria-label": "Employee" }, options(state.people.map((p) => [p.id, p.name || p.email]), { placeholder: "Employee…" }));
+  const month = el("input", { id: "reopen-month", type: "month", "aria-label": "Month", max: monthOf(state.today) });
+  const reopenForm = el(
+    "form",
+    {
+      class: "reopen-form",
+      novalidate: true,
+      onsubmit: (e) => {
+        e.preventDefault();
+        if (!person.value || !month.value) return toast("Choose the employee and the month to reopen.");
+        reopen(person.value, month.value, person.selectedOptions[0]?.textContent ?? "");
+      },
+    },
+    el("span", { class: "small muted", text: "Reopen a closed report:" }),
+    person,
+    month,
+    el("button", { type: "submit", class: "btn btn-secondary btn-sm", text: "Reopen" })
+  );
+
+  return el(
+    "div",
+    { class: "overdue" },
+    el("h2", { class: "section-title", text: rows.length ? `Reports not sent on time (${rows.length})` : "Monthly reports" }),
+    el(
+      "p",
+      { class: "muted small", text: "Each month's report is due on the 5th of the next month. Late reports can still be sent for 30 days; after that they close until you reopen them." }
+    ),
+    table,
+    reopenForm
+  );
+}
+
+async function reopen(personId, month, name) {
+  const ok = await confirmDialog({
+    title: `Reopen ${name ? `${name}'s ` : ""}${monthLabel(month)} report?`,
+    body: "They'll be able to add expenses for that month and send the report. It closes again once they send it.",
+    confirmLabel: "Reopen it",
+  });
+  if (!ok) return;
+  try {
+    await adminApi("/api/admin/reports/reopen", { method: "POST", body: { personId, month } });
+    toast(`${monthLabel(month)} report reopened${name ? ` for ${name}` : ""}.`);
+    await load();
+  } catch (error) {
+    toast(error.message, { tone: "error" });
+  }
 }
 
 /* ------------------------------------------------------------------- pay */
@@ -659,6 +752,22 @@ function renderAll() {
 
 /* ---------------------------------------------------------- claim drawer */
 
+/** The T&E policy details on a line, as [label, value] rows. */
+function detailRows(claim) {
+  const d = claim.details ?? {};
+  const rows = [];
+  if (d.market) rows.push(["Market", d.market === "high" ? "High-cost market" : "Standard market"]);
+  if (claim.category === "airfare") rows.push(["Flight", d.longFlight ? "West Coast or over 4 hours" : "Standard"]);
+  if (d.nights) rows.push(["Nights", String(d.nights)]);
+  if (d.account) rows.push(["Account", d.account]);
+  if (d.attendees) rows.push(["Attendees", `${d.attendees}${d.guests ? ` (${d.guests} people)` : ""}`]);
+  if (d.objective) rows.push(["Objective", labelFor(OBJECTIVES, d.objective)]);
+  if (d.result) rows.push(["Result", d.result]);
+  if (d.nextAction) rows.push(["Next action", `${d.nextAction}${d.followUpDate ? `, by ${formatCalendarDate(d.followUpDate)}` : ""}`]);
+  rows.push(["Written approval", d.approvedBy ? `${d.approvedBy}${d.approvalNote ? `: ${d.approvalNote}` : ""}` : "None given"]);
+  return rows;
+}
+
 function openClaim(id) {
   const claim = state.claims.find((c) => c.id === id);
   if (!claim) return;
@@ -677,8 +786,10 @@ function openClaim(id) {
         ["Where", claim.merchant],
         ["Category", labelFor(CATEGORIES, claim.category)],
         ["Amount", formatMoney(claim.amountCents)],
-        ["What for", claim.description],
-        ["Submitted", formatDateTime(claim.createdAt)],
+        ["Business purpose", claim.description],
+        ...detailRows(claim),
+        ["Report", `${monthLabel(claim.month ?? monthOf(claim.date))}${claim.submittedAt ? `, sent ${formatDateTime(claim.submittedAt)}` : ""}${claim.late ? " (late)" : ""}`],
+        ["Added", formatDateTime(claim.createdAt)],
         claim.decision ? ["Decision", `${labelFor(STATUSES, claim.decision.status)} by ${claim.decision.by}${claim.decision.note ? `: ${claim.decision.note}` : ""}`] : null,
         claim.payment ? ["Paid", `${formatDate(claim.payment.at)} by ${claim.payment.by}${claim.payment.reference ? ` · ${claim.payment.reference}` : ""}`] : null,
       ]
@@ -923,7 +1034,7 @@ async function renderQuickBooks() {
 
 /* ------------------------------------------------------------------ team */
 
-function periodSelect(name, selected = "month") {
+function periodSelect(name, selected = "year") {
   return el("select", { name, id: name }, options(BUDGET_PERIODS, { selected }));
 }
 
@@ -932,7 +1043,7 @@ function periodSelect(name, selected = "month") {
 let teamDraft = null;
 let teamRowKey = 0;
 
-const blankRow = () => ({ key: ++teamRowKey, id: null, name: "", email: "", amount: "", period: "month", isAdmin: false });
+const blankRow = () => ({ key: ++teamRowKey, id: null, name: "", email: "", amount: "", period: "year", isAdmin: false });
 
 function dollars(cents) {
   return cents % 100 ? (cents / 100).toFixed(2) : String(cents / 100);
@@ -945,7 +1056,7 @@ function savedRow(person) {
     name: person.name || "",
     email: person.email,
     amount: person.budget ? dollars(person.budget.amountCents) : "",
-    period: person.budget?.period ?? "month",
+    period: person.budget?.period ?? "year",
     isAdmin: person.isAdmin === true,
   };
 }
@@ -1352,7 +1463,7 @@ function editPerson(person) {
       "div",
       { class: "form-grid" },
       el("div", { class: "field span-3" }, el("label", { for: "edit-budget", text: "Budget" }), amount, el("p", { class: "hint", text: "Leave empty for no budget." })),
-      el("div", { class: "field span-3" }, el("label", { for: "edit-period", text: "Per" }), periodSelect("edit-period", person.budget?.period ?? "month"))
+      el("div", { class: "field span-3" }, el("label", { for: "edit-period", text: "Per" }), periodSelect("edit-period", person.budget?.period ?? "year"))
     ),
     el(
       "div",

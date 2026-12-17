@@ -4893,3 +4893,175 @@ iframe.receipt-view {
 .signin-card #admin-mode-switch {
   justify-self: center;
 }
+
+/* monthly expense reports */
+.status-draft {
+  color: var(--warn);
+  background: var(--warn-bg);
+}
+
+.report-list {
+  display: grid;
+  gap: 28px;
+}
+
+.report {
+  display: grid;
+  gap: 12px;
+}
+
+.report-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  align-items: flex-end;
+  justify-content: space-between;
+  padding-bottom: 10px;
+  border-bottom: 2px solid var(--line);
+}
+
+.report-head h2 {
+  margin: 0;
+  font-size: 22px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.report-sub {
+  margin: 4px 0 0;
+  font-size: 14px;
+  color: var(--ink-2);
+  max-width: 60ch;
+}
+
+.report-side {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.report-total {
+  display: grid;
+  text-align: right;
+}
+
+.report-total .money {
+  font-family: var(--font-heading);
+  font-size: 22px;
+  line-height: 1.1;
+}
+
+.report-pill {
+  font-family: var(--font-body, inherit);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 3px 10px;
+  border-radius: 999px;
+  color: #1f5f86;
+  background: var(--sky-surface);
+}
+
+.report-pill.tone-warn {
+  color: var(--warn);
+  background: var(--warn-bg);
+}
+
+.report-pill.tone-error {
+  color: var(--error);
+  background: var(--error-bg);
+}
+
+.report-pill.tone-ok {
+  color: var(--ok);
+  background: var(--ok-bg);
+}
+
+.report-pill.tone-muted {
+  color: #5c6461;
+  background: #edeeec;
+}
+
+.report-empty {
+  margin: 0;
+  font-size: 14px;
+}
+
+.report-locked .claim-actions {
+  display: none;
+}
+
+fieldset.detail-set {
+  margin: 0;
+  padding: 14px 16px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--surface-alt);
+}
+
+fieldset.detail-set > legend {
+  padding: 0 6px;
+  font-weight: 700;
+}
+
+fieldset.detail-set > .hint {
+  margin: 0 0 10px;
+}
+
+@media (max-width: 600px) {
+  .report-side {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .report-total {
+    text-align: left;
+  }
+}
+
+/* admin: monthly reports not sent on time */
+.overdue {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 26px;
+}
+
+.overdue .section-title {
+  margin: 0;
+  font-size: 20px;
+}
+
+.overdue > p {
+  margin: 0;
+}
+
+.reopen-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.reopen-form select,
+.reopen-form input {
+  width: auto;
+  min-width: 160px;
+}
+
+.flag.late-tag {
+  margin-left: 6px;
+  padding: 1px 7px;
+  font-size: 11px;
+}
+
+.reopen-form input[type="month"] {
+  min-height: 46px;
+  padding: 0 12px;
+  font: inherit;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+}

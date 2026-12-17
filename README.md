@@ -1,9 +1,11 @@
 # Tropical Distillery team expenses
 
-Employees submit work expenses with a photo of the receipt and get paid back.
-Each person has their own login and can see how much of their budget is left.
-The admin approves or declines claims, marks them paid, and sees spending by
-person and by category against each person's budget.
+Employees add work expenses through the month, each with a photo of the
+receipt, and send one expense report a month. Each person has their own
+login and can see how much of their budget is left. The admin approves or
+declines the expenses, marks them paid, and sees spending by person and by
+category against each person's budget. The rules follow the Tropical
+Distillery T&E policy (effective January 1, 2027).
 
 It's built the same way as the team merch store: Node 20.12+, no framework,
 one Postgres database on Render.
@@ -11,14 +13,30 @@ one Postgres database on Render.
 ## What everyone sees
 
 **Employees** (`/expenses`)
-- Submit an expense: amount, date, where, category, what it was for, and a
-  receipt. They can take a photo on their phone or choose an image or PDF.
-  Photos are shrunk before they upload.
-- See their budget for the month, quarter or year: what's used, what's still
-  waiting and what's left. They're warned before submitting something that
-  goes over, but can still submit it.
-- Follow each claim from waiting to approved to paid. They can change or
-  withdraw a claim while it's waiting, and fix and resubmit a declined one.
+- **One report a month.** Expenses added during the month go on that month's
+  report as drafts. They can change or remove them until they press
+  **Send report**, and then the whole report goes for approval at once.
+- **Due the 5th.** A month's report is due on the 5th of the next month
+  (December's on January 5). Late reports can still be sent for 30 days
+  (until February 4). After that the month closes: nothing can be added to
+  it or sent until an admin reopens it. Once sent, it closes again.
+- **The policy's six categories:** Airfare, Lodging, Travel Meals, Ground
+  Transportation, Account Support and Other Travel. The form asks for what
+  each needs: the market (standard or high-cost) for lodging, meals and
+  account support, the number of nights for lodging, and whether a flight is
+  West Coast or over 4 hours. Account support also needs the account and
+  venue, who attended, how many people, the objective, the result, the next
+  action and a follow-up date. Any line can record written approval from
+  Allie, Maurkice or Mike Pouncey.
+- **Limit warnings as they type:** airfare over $500 ($650 long), every
+  flight without approval, hotel over the nightly limit for the market and
+  season, travel meals over $80/$100 a day, account support over $75/$150 a
+  person, anything over $500 without approval, and no itemized receipt over
+  $25. They can still add it; the admin sees the warnings.
+- **Budgets:** what's used, what's not approved yet and what's left, usually
+  for the year. They're warned when a line goes over.
+- Follow each expense to approved and paid, and fix and resubmit one that's
+  declined.
 
 **Admin** (`/admin`)
 
@@ -30,8 +48,12 @@ own claims, or remove their own admin access. `ADMIN_PASSWORD` is the owner
 login ("Use the owner password instead"), for setting up the first admins
 and for getting back in.
 
-- **To approve:** claims oldest first, with the receipt, and warnings for no
-  receipt, a possible duplicate, over 90 days old, or over budget. Approve or
+- **To approve:** first, the reports that weren't sent on time, with
+  **Reopen** for closed ones (any month can also be reopened for anyone).
+  Then the expenses from sent reports, oldest first, each with its report
+  month, a **Late** tag when sent late, the receipt, the policy details, and
+  warnings: over a policy limit, no receipt, a possible duplicate, over 90
+  days old, or over budget. Approve or
   decline one at a time or in bulk. Declining needs a reason, which is
   emailed to the employee.
 - **To pay:** approved claims totalled per person. Mark them paid with a
@@ -46,8 +68,10 @@ and for getting back in.
   many rows at once, paste from a spreadsheet into any cell, or use
   **Import CSV**, one person per line:
 
-      Jane Smith, jane@tropicaldistillery.com, 500, monthly
+      Jane Smith, jane@tropicaldistillery.com, 6000, yearly
       luis@tropicaldistillery.com, 1500, quarterly
+
+  A budget with no period is for the year.
 - **QuickBooks:** connect QuickBooks Online and choose which expense account
   each category is coded to. See below.
 
@@ -81,6 +105,7 @@ Once it's connected, approved claims go to QuickBooks Online by themselves:
 - **Paid** → a bill payment from the account you choose under "Pay
   reimbursements from". Leave that off if payroll records the payments.
 - **Declined, reopened or changed** → the bill is taken out, or replaced.
+- Expenses on a report that hasn't been sent never go to QuickBooks.
 - Claims approved before "Send claims approved from" are left out, so
   nothing you've already entered by hand is doubled. It starts as the day
   you connect.

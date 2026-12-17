@@ -187,7 +187,7 @@ export function readBudget(input, errors = {}, field = "budget") {
   const raw = String(src.amount ?? "").trim();
   if (!raw) return null;
   const amountCents = parseMoney(raw);
-  const period = readPeriod(src.period) ?? (src.period ? null : "month");
+  const period = readPeriod(src.period) ?? (src.period ? null : "year");
   if (amountCents === null) errors[field] = "Enter the budget in dollars, like 500 or 1,200.50.";
   else if (amountCents === 0) return null;
   if (!period) errors[`${field}Period`] = `Choose ${BUDGET_PERIODS.map((p) => p.label.toLowerCase()).join(", ")}.`;
@@ -202,7 +202,7 @@ export function readBudget(input, errors = {}, field = "budget") {
  * A header row is skipped. Amounts may carry $ and thousands commas only
  * when the line is tab-separated or the amount is quoted ("1,200").
  */
-export function parseBudgetLines(text, { defaultPeriod = "month" } = {}) {
+export function parseBudgetLines(text, { defaultPeriod = "year" } = {}) {
   const rows = [];
   const invalid = [];
   const lines = String(text ?? "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);

@@ -11,20 +11,29 @@
 import { randomUUID } from "node:crypto";
 
 import {
+  APPROVERS,
   CATEGORIES,
   COUNTED_STATUSES,
+  LEGACY_CATEGORIES,
   MAX_CLAIM_CENTS,
+  OBJECTIVES,
   STATUSES,
   TRANSITIONS,
   budgetStatus,
   claimFlags,
   labelFor,
+  monthLabel,
+  monthOf,
   parseMoney,
+  reportDeadlines,
+  reportWindow,
 } from "../public/assets/shared.js";
 import { ValidationError, cleanLine, cleanText, isIsoDate } from "./validation.mjs";
 
 export const MAX_BULK = 200;
-const EDITABLE = ["submitted", "declined"];
+// An expense line can be changed or removed while its report is still a
+// draft, or after an admin declined it (fixing it sends it straight back).
+const EDITABLE = ["draft", "declined"];
 
 /* ------------------------------------------------------------------ input */
 
@@ -49,12 +58,56 @@ export function readClaimInput(body, { today }) {
   else if (amountCents > MAX_CLAIM_CENTS) errors.amount = "That's more than one claim can be. Split it, or talk to your manager.";
 
   const description = cleanText(src.description, 1000);
-  if (!description) errors.description = "Say what it was for: the event, account or trip.";
+  if (!description) errors.description = "Give the business reason: the trip, account or meeting.";
+  else if (/^(good meeting|relationship building|account visit)\.?$/i.test(description)) {
+    errors.description = "Say more: the policy doesn't accept \"good meeting\", \"relationship building\" or \"account visit\" on their own.";
+  }
 
+  const details = readDetails(src.details, category, errors);
   const receiptId = src.receiptId ? String(src.receiptId) : null;
 
   if (Object.keys(errors).length) throw new ValidationError("Some details need attention.", errors);
-  return { date, merchant, category, amountCents, description, receiptId };
+  return { date, merchant, category, amountCents, description, details, receiptId };
+}
+
+/** The policy's extra fields for each category, and any written approval. */
+function readDetails(input, category, errors) {
+  const src = input && typeof input === "object" ? input : {};
+  const details = {};
+  if (["lodging", "travel-meals", "account-support"].includes(category)) details.market = src.market === "high" ? "high" : "standard";
+  if (category === "airfare") details.longFlight = src.longFlight === true;
+  if (category === "lodging") {
+    const nights = Number(src.nights);
+    if (!Number.isInteger(nights) || nights < 1 || nights > 60) errors["details.nights"] = "Enter the number of nights.";
+    else details.nights = nights;
+  }
+  if (category === "account-support") {
+    const need = (key, max, message) => {
+      const value = cleanText(src[key], max);
+      if (!value) errors[`details.${key}`] = message;
+      return value;
+    };
+    details.account = need("account", 160, "Enter the account and venue.");
+    details.attendees = need("attendees", 600, "List who attended, with their roles.");
+    const guests = Number(src.guests);
+    if (!Number.isInteger(guests) || guests < 1 || guests > 200) errors["details.guests"] = "Enter how many people, counting Tropical staff.";
+    else details.guests = guests;
+    details.objective = OBJECTIVES.some((o) => o.id === src.objective) ? src.objective : "";
+    if (!details.objective) errors["details.objective"] = "Choose which of the four objectives this served.";
+    details.result = need("result", 600, "Say what came of it.");
+    details.nextAction = need("nextAction", 300, "Enter the next action.");
+    details.followUpDate = String(src.followUpDate ?? "").trim();
+    if (!isIsoDate(details.followUpDate)) errors["details.followUpDate"] = "Enter the follow-up date.";
+  }
+  const approvedBy = String(src.approvedBy ?? "");
+  if (approvedBy) {
+    if (!APPROVERS.includes(approvedBy)) errors["details.approvedBy"] = "Choose who approved it.";
+    else {
+      details.approvedBy = approvedBy;
+      details.approvalNote = cleanText(src.approvalNote, 300);
+    }
+  }
+  return details;
 }
 
 /* ---------------------------------------------------------------- helpers */
@@ -75,10 +128,65 @@ function requesterOf(person) {
   return { name: person.name || person.email, email: person.email };
 }
 
+const reportKey = (personId, month) => `${personId}:${month}`;
+
+export function reportOf(db, personId, month) {
+  return db.reports?.[reportKey(personId, month)] ?? null;
+}
+
+/** A month's report must be open, late but accepted, or reopened, to add to or send. */
+function assertReportOpen(db, personId, month, today) {
+  const window = reportWindow(month, today, reportOf(db, personId, month));
+  if (window.state === "locked") {
+    throw new ValidationError(
+      `Your ${monthLabel(month)} report closed on ${window.lastDay}, 30 days after it was due. Ask an admin to reopen it.`,
+      { date: `The ${monthLabel(month)} report is closed. Ask an admin to reopen it.` },
+      409
+    );
+  }
+  return window;
+}
+
+/** Bring older data up to date: the policy's categories (and their QuickBooks accounts). */
+export function migrate(db) {
+  db.reports ??= {};
+  let changed = false;
+  for (const claim of db.claims) {
+    const next = LEGACY_CATEGORIES[claim.category];
+    if (next && next !== claim.category) {
+      claim.category = next;
+      changed = true;
+    }
+    if (!claim.details) {
+      claim.details = {};
+      changed = true;
+    }
+  }
+  const accounts = db.quickbooks?.settings?.accounts;
+  if (accounts) {
+    const names = db.quickbooks.settings.accountNames ?? {};
+    for (const [old, next] of Object.entries(LEGACY_CATEGORIES)) {
+      if (old === next || !accounts[old]) continue;
+      if (!accounts[next]) {
+        accounts[next] = accounts[old];
+        if (names[old]) names[next] = names[old];
+      }
+      delete accounts[old];
+      delete names[old];
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 /* -------------------------------------------------------------- employees */
 
-/** A new claim, numbered EX-1001 onward. `receipt` is the checked upload, or null. */
-export function createClaim(db, person, input, { at, prefix = "EX", receipt = null }) {
+/**
+ * A new expense line on its month's report, as a draft until the report is
+ * sent. Numbered EX-1001 onward. `receipt` is the checked upload, or null.
+ */
+export function createClaim(db, person, input, { at, today, prefix = "EX", receipt = null }) {
+  assertReportOpen(db, person.id, monthOf(input.date), today ?? at.slice(0, 10));
   db.meta.nextClaimNumber ??= 1001;
   const number = `${prefix}-${db.meta.nextClaimNumber++}`;
   const claim = {
@@ -91,13 +199,14 @@ export function createClaim(db, person, input, { at, prefix = "EX", receipt = nu
     category: input.category,
     amountCents: input.amountCents,
     description: input.description,
+    details: input.details ?? {},
     receipt,
-    status: "submitted",
+    status: "draft",
     createdAt: at,
     updatedAt: at,
     decision: null,
     payment: null,
-    history: [{ at, by: person.name || person.email, status: "submitted", note: "" }],
+    history: [{ at, by: person.name || person.email, status: "draft", note: "Added to report" }],
   };
   db.claims.push(claim);
   return claim;
@@ -107,10 +216,15 @@ export function createClaim(db, person, input, { at, prefix = "EX", receipt = nu
  * Change one's own waiting or declined claim. Returns { claim, resubmitted,
  * oldReceiptId } (the receipt replaced, if any, for deleting).
  */
-export function editOwnClaim(db, person, id, input, { at, receipt }) {
+export function editOwnClaim(db, person, id, input, { at, today, receipt }) {
   const claim = ownClaim(db, person, id);
   if (!EDITABLE.includes(claim.status)) {
-    throw new ValidationError(`This claim is ${labelFor(STATUSES, claim.status).toLowerCase()}, so it can't be changed. Ask your manager.`, {}, 409);
+    throw new ValidationError(`This expense is ${labelFor(STATUSES, claim.status).toLowerCase()}, so it can't be changed. Ask an admin.`, {}, 409);
+  }
+  if (claim.status === "draft") {
+    const day = today ?? at.slice(0, 10);
+    assertReportOpen(db, person.id, monthOf(claim.date), day);
+    if (monthOf(input.date) !== monthOf(claim.date)) assertReportOpen(db, person.id, monthOf(input.date), day);
   }
   const oldReceiptId = receipt !== undefined && claim.receipt?.id !== receipt?.id ? claim.receipt?.id ?? null : null;
   Object.assign(claim, {
@@ -119,6 +233,7 @@ export function editOwnClaim(db, person, id, input, { at, receipt }) {
     category: input.category,
     amountCents: input.amountCents,
     description: input.description,
+    details: input.details ?? {},
     requester: requesterOf(person),
     updatedAt: at,
   });
@@ -130,7 +245,7 @@ export function editOwnClaim(db, person, id, input, { at, receipt }) {
     claim.status = "submitted";
     claim.decision = null;
   }
-  claim.history.push({ at, by: person.name || person.email, status: "submitted", note: resubmitted ? "Changed and resubmitted" : "Changed" });
+  claim.history.push({ at, by: person.name || person.email, status: claim.status, note: resubmitted ? "Changed and resubmitted" : "Changed" });
   return { claim, resubmitted, oldReceiptId };
 }
 
@@ -138,7 +253,7 @@ export function editOwnClaim(db, person, id, input, { at, receipt }) {
 export function deleteOwnClaim(db, person, id) {
   const claim = ownClaim(db, person, id);
   if (!EDITABLE.includes(claim.status)) {
-    throw new ValidationError("Only claims still waiting for approval, or declined, can be withdrawn.", {}, 409);
+    throw new ValidationError("Only expenses on a report not sent yet, or declined ones, can be removed.", {}, 409);
   }
   if (claim.qbo?.billId) {
     throw new ValidationError("This claim is still being taken back out of QuickBooks. Try again in a minute.", {}, 409);
@@ -157,6 +272,8 @@ export function ownView(claim) {
     category: claim.category,
     amountCents: claim.amountCents,
     description: claim.description,
+    details: claim.details ?? {},
+    month: monthOf(claim.date),
     receipt: claim.receipt,
     status: claim.status,
     createdAt: claim.createdAt,
@@ -164,6 +281,113 @@ export function ownView(claim) {
     decision: claim.decision,
     payment: claim.payment,
   };
+}
+
+/* ---------------------------------------------------------------- reports */
+
+/**
+ * Send a month's report: every draft line on it goes for approval. Allowed
+ * up to 30 days past the due date (the 5th of the next month), or after an
+ * admin reopens it.
+ */
+export function submitReport(db, person, month, { at, today }) {
+  if (!/^\d{4}-\d{2}$/.test(String(month))) throw new ValidationError("Choose a month.", {});
+  const window = assertReportOpen(db, person.id, month, today);
+  const lines = db.claims.filter((c) => c.personId === person.id && c.status === "draft" && monthOf(c.date) === month);
+  if (!lines.length) throw new ValidationError(`There's nothing new on your ${monthLabel(month)} report to send.`, {}, 409);
+  const by = person.name || person.email;
+  const late = today > window.due;
+  for (const claim of lines) {
+    claim.status = "submitted";
+    claim.updatedAt = at;
+    claim.submittedAt = at;
+    if (late) claim.late = true;
+    claim.history.push({ at, by, status: "submitted", note: late ? `Report sent late (due ${window.due})` : "Report sent" });
+  }
+  db.reports ??= {};
+  const key = reportKey(person.id, month);
+  const before = db.reports[key] ?? {};
+  db.reports[key] = { ...before, personId: person.id, month, submittedAt: at, late: late || Boolean(before.late), reopened: false };
+  return { lines, late, due: window.due };
+}
+
+/** An admin lets someone add to and send a report that's more than 30 days late. */
+export function reopenReport(db, personId, month, { by, at }) {
+  if (!/^\d{4}-\d{2}$/.test(String(month))) throw new ValidationError("Choose a month.", {});
+  if (!db.team.people.some((p) => p.id === personId)) throw new ValidationError("That person isn't on the team.", {}, 404);
+  db.reports ??= {};
+  const key = reportKey(personId, month);
+  db.reports[key] = { ...(db.reports[key] ?? { personId, month }), reopened: true, reopenedBy: by, reopenedAt: at };
+  return db.reports[key];
+}
+
+/** One person's reports, newest month first, each with where it stands. */
+export function reportsFor(db, personId, today) {
+  const mine = db.claims.filter((c) => c.personId === personId);
+  const months = new Set(mine.map((c) => monthOf(c.date)));
+  months.add(monthOf(today));
+  // last month's report stays in view until it's sent
+  const [y, m] = today.split("-").map(Number);
+  months.add(m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, "0")}`);
+  return [...months]
+    .sort()
+    .reverse()
+    .map((month) => {
+      const lines = mine.filter((c) => monthOf(c.date) === month);
+      const report = reportOf(db, personId, month);
+      const window = reportWindow(month, today, report);
+      const drafts = lines.filter((c) => c.status === "draft");
+      return {
+        month,
+        label: monthLabel(month),
+        ...reportDeadlines(month),
+        state: window.state,
+        reopened: window.reopened ?? false,
+        submittedAt: report?.submittedAt ?? null,
+        late: report?.late ?? false,
+        draftCount: drafts.length,
+        draftCents: drafts.reduce((n, c) => n + c.amountCents, 0),
+        totalCents: lines.filter((c) => c.status !== "declined").reduce((n, c) => n + c.amountCents, 0),
+        lineCount: lines.length,
+      };
+    })
+    .filter((r) => r.lineCount || r.month >= monthOf(today) || r.state !== "locked");
+}
+
+/**
+ * Reports past their due date that still have lines not sent: who, which
+ * month, and whether it's now locked (more than 30 days late).
+ */
+export function overdueReports(db, today) {
+  const rows = new Map();
+  for (const claim of db.claims) {
+    if (claim.status !== "draft") continue;
+    const month = monthOf(claim.date);
+    const report = reportOf(db, claim.personId, month);
+    const window = reportWindow(month, today, report);
+    if (today <= window.due) continue;
+    const key = reportKey(claim.personId, month);
+    if (!rows.has(key)) {
+      const person = db.team.people.find((p) => p.id === claim.personId);
+      rows.set(key, {
+        personId: claim.personId,
+        name: person?.name || claim.requester?.name || person?.email || "",
+        email: person?.email || claim.requester?.email || "",
+        month,
+        label: monthLabel(month),
+        due: window.due,
+        lastDay: window.lastDay,
+        state: window.state,
+        reopened: window.reopened ?? false,
+        lines: 0,
+        totalCents: 0,
+      });
+    }
+    const row = rows.get(key);
+    row.lines += 1;
+    row.totalCents += claim.amountCents;
+  }
+  return [...rows.values()].sort((a, b) => a.month.localeCompare(b.month) || a.name.localeCompare(b.name));
 }
 
 /* ------------------------------------------------------------------ admin */
@@ -236,6 +460,8 @@ export function adminView(claim, db, { today }) {
     personId: claim.personId,
     requester: claim.requester,
     onTeam: Boolean(person),
+    submittedAt: claim.submittedAt ?? null,
+    late: claim.late === true,
     history: claim.history,
     flags: ["submitted", "approved"].includes(claim.status) ? claimFlags(claim, { others: theirs, budget, today }) : [],
   };
@@ -298,9 +524,10 @@ export function csvCell(value) {
 }
 
 export function claimsToCsv(claims) {
-  const header = ["Claim", "Status", "Employee", "Email", "Date", "Merchant", "Category", "Amount", "What for", "Receipt", "Submitted", "Decided by", "Decision note", "Paid on", "Payment reference"];
+  const header = ["Claim", "Report", "Status", "Employee", "Email", "Date", "Merchant", "Category", "Amount", "Business reason", "Account", "Attendees", "Objective", "Result", "Next action", "Follow-up", "Approved in writing by", "Receipt", "Submitted", "Decided by", "Decision note", "Paid on", "Payment reference"];
   const rows = claims.map((c) => [
     c.number,
+    monthLabel(monthOf(c.date)),
     labelFor(STATUSES, c.status),
     c.requester.name,
     c.requester.email,
@@ -309,8 +536,15 @@ export function claimsToCsv(claims) {
     labelFor(CATEGORIES, c.category),
     (c.amountCents / 100).toFixed(2),
     c.description,
+    c.details?.account ?? "",
+    c.details?.attendees ?? "",
+    c.details?.objective ? labelFor(OBJECTIVES, c.details.objective) : "",
+    c.details?.result ?? "",
+    c.details?.nextAction ?? "",
+    c.details?.followUpDate ?? "",
+    c.details?.approvedBy ?? "",
     c.receipt ? "Yes" : "No",
-    c.createdAt.slice(0, 10),
+    (c.submittedAt ?? c.createdAt).slice(0, 10),
     c.decision?.by ?? "",
     c.decision?.note ?? "",
     c.payment?.at?.slice(0, 10) ?? "",

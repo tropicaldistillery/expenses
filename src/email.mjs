@@ -9,7 +9,7 @@
 // Sending never holds up or undoes a claim: emails go out one after another
 // in the background, and failures are logged.
 
-import { CATEGORIES, formatMoney, labelFor } from "../public/assets/shared.js";
+import { CATEGORIES, formatMoney, labelFor, monthLabel, monthOf } from "../public/assets/shared.js";
 
 const RESEND_URL = "https://api.resend.com/emails";
 const EMAIL_RE = /^[^\s@,<>]+@[^\s@,<>]+\.[^\s@,<>]{2,}$/;
@@ -55,15 +55,64 @@ function claimDetails(claim, { forAdmin }) {
   ]);
 }
 
+function linesTable(lines) {
+  return block.details(lines.map((c) => [`${c.number} · ${calendarDate(c.date)}`, `${formatMoney(c.amountCents)} · ${c.merchant} · ${labelFor(CATEGORIES, c.category)}`]));
+}
+
 /** The emails one event sends, as [{ role, to, replyTo, subject, blocks }]. */
-export function claimEmails(event, claim, { adminTo = [], baseUrl = "", flags = [] } = {}) {
+export function claimEmails(event, claim, { adminTo = [], baseUrl = "", flags = [], lines = [], late = false, due = "" } = {}) {
   const base = baseUrl.replace(/\/$/, "");
   const mine = base ? `${base}/expenses` : "";
   const review = base ? `${base}/admin` : "";
   const employee = [claim.requester.email];
   const amount = formatMoney(claim.amountCents);
 
+  const month = monthLabel(monthOf(claim.date));
+  const linesTotal = formatMoney(lines.reduce((n, c) => n + c.amountCents, 0));
+  const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+  const grouped = { "claims.approved": "Approved", "claims.declined": "Not approved", "claims.paid": "Paid" };
+
+  if (grouped[event]) {
+    const status = event.split(".")[1];
+    return [
+      {
+        role: "employee",
+        to: employee,
+        replyTo: adminTo,
+        subject: `${grouped[event]}: ${plural(lines.length, "expense")} (${linesTotal}) on your ${month} report`,
+        blocks: [
+          block.p(`Hi ${firstName(claim.requester.name)},`),
+          status === "approved"
+            ? block.p(`${claim.decision?.by || "Your manager"} approved these expenses. You'll get another email when they're paid.`)
+            : status === "declined"
+              ? block.p(`${claim.decision?.by || "Your manager"} didn't approve these expenses. Fix them on your expenses page and they go straight back for approval.`)
+              : block.p(`These expenses have been paid${claim.payment?.reference ? ` (reference ${claim.payment.reference})` : ""}.`),
+          status !== "paid" && claim.decision?.note ? block.note(status === "declined" ? "Why" : "Note", claim.decision.note) : null,
+          linesTable(lines),
+          block.button("See your expenses", mine),
+        ].filter(Boolean),
+      },
+    ];
+  }
+
   switch (event) {
+    case "report.submitted":
+      return adminTo.length
+        ? [
+            {
+              role: "admin",
+              to: adminTo,
+              replyTo: employee,
+              subject: `${late ? "Late expense report" : "Expense report"}: ${claim.requester.name}, ${month} (${linesTotal})`,
+              blocks: [
+                block.p(`${claim.requester.name} sent their ${month} expense report: ${plural(lines.length, "expense")}, ${linesTotal}.${late ? ` It was due ${calendarDate(due)}.` : ""}`),
+                flags.length ? block.note("Check before approving", flags.join("\n")) : null,
+                linesTable(lines),
+                block.button("Review the report", review),
+              ].filter(Boolean),
+            },
+          ]
+        : [];
     case "claim.submitted":
     case "claim.resubmitted":
       return adminTo.length
@@ -277,8 +326,8 @@ export function createEmailer({
 
   // The same event on the same claim is emailed once, even if a request is
   // retried: the key carries the claim's history length.
-  function notify(event, claim, { flags = [] } = {}) {
-    for (const email of claimEmails(event, claim, { adminTo, baseUrl, flags })) {
+  function notify(event, claim, { flags = [], lines = [], late = false, due = "" } = {}) {
+    for (const email of claimEmails(event, claim, { adminTo, baseUrl, flags, lines, late, due })) {
       enqueue(email, `${claim.id}:${event}:${claim.history.length}:${email.role}`);
     }
     return queue;

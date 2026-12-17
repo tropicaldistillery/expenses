@@ -2,22 +2,60 @@
 // periods and the flags a claim can carry. The server imports this file
 // too, so the browser and the server always agree.
 
+// The six categories of the Tropical Distillery T&E policy (effective
+// January 1, 2027), section 10.
 export const CATEGORIES = [
-  { id: "travel", label: "Travel (air, rail, rideshare)" },
+  { id: "airfare", label: "Airfare" },
   { id: "lodging", label: "Lodging" },
-  { id: "meals", label: "Meals" },
-  { id: "mileage", label: "Mileage" },
-  { id: "client-entertainment", label: "Client & account entertainment" },
-  { id: "event-supplies", label: "Event & tasting supplies" },
-  { id: "parking-tolls", label: "Parking & tolls" },
-  { id: "office", label: "Office supplies" },
-  { id: "phone-internet", label: "Phone & internet" },
-  { id: "software", label: "Software & subscriptions" },
-  { id: "training", label: "Training & conferences" },
-  { id: "other", label: "Other" },
+  { id: "travel-meals", label: "Travel Meals" },
+  { id: "ground-transportation", label: "Ground Transportation" },
+  { id: "account-support", label: "Account Support" },
+  { id: "other-travel", label: "Other Travel" },
 ];
 
+// Categories used before the policy, and where their claims moved.
+export const LEGACY_CATEGORIES = {
+  travel: "other-travel",
+  lodging: "lodging",
+  meals: "travel-meals",
+  mileage: "ground-transportation",
+  "client-entertainment": "account-support",
+  "event-supplies": "other-travel",
+  "parking-tolls": "ground-transportation",
+  office: "other-travel",
+  "phone-internet": "other-travel",
+  software: "other-travel",
+  training: "other-travel",
+  other: "other-travel",
+};
+
+// Section 6: every account support expense serves one of these.
+export const OBJECTIVES = [
+  { id: "win-placement", label: "Win a placement" },
+  { id: "train-staff", label: "Train account staff" },
+  { id: "menu-placement", label: "Build a menu placement" },
+  { id: "protect-grow", label: "Protect or grow an existing account" },
+];
+
+// Section 3: who may give written approval.
+export const APPROVERS = ["Allie", "Maurkice", "Mike Pouncey"];
+
+export const HIGH_COST_MARKETS = "New York City, Los Angeles, San Francisco, Chicago, Boston, Miami Beach or Key West";
+
+export const POLICY = {
+  approvalOverCents: 500_00, // any single expense over $500
+  airfareCents: { standard: 500_00, long: 650_00 }, // round trip, West Coast or over 4 hours
+  // per room per night, before taxes; "peak" is Dec 1 – Apr 30
+  hotelCents: { standard: { offPeak: 200_00, peak: 275_00 }, high: { offPeak: 375_00, peak: 550_00 } },
+  travelMealsPerDayCents: { standard: 80_00, high: 100_00 },
+  accountSupportPerPersonCents: { standard: 75_00, high: 150_00 },
+  itemizedReceiptOverCents: 25_00,
+  dueDay: 5, // a month's report is due on the 5th of the next month
+  lateGraceDays: 30, // and can still be sent this long after; then it locks
+};
+
 export const STATUSES = [
+  { id: "draft", label: "Not submitted yet" },
   { id: "submitted", label: "Waiting for approval" },
   { id: "approved", label: "Approved, to be paid" },
   { id: "paid", label: "Paid" },
@@ -33,8 +71,10 @@ export const TRANSITIONS = {
   declined: ["submitted", "approved"],
 };
 
-// Claims that count against a budget and toward spending.
+// Claims that count toward spending. A draft (on a report not yet sent)
+// counts against the person's own budget too, as still waiting.
 export const COUNTED_STATUSES = ["submitted", "approved", "paid"];
+export const BUDGET_STATUSES = ["draft", "submitted", "approved", "paid"];
 
 export const BUDGET_PERIODS = [
   { id: "month", label: "Monthly", noun: "this month" },
@@ -42,12 +82,116 @@ export const BUDGET_PERIODS = [
   { id: "year", label: "Yearly", noun: "this year" },
 ];
 
-export const RECEIPT_REQUIRED_OVER_CENTS = 7500; // $75
+export const RECEIPT_REQUIRED_OVER_CENTS = 25_00; // itemized receipt over $25
 export const STALE_DAYS = 90;
 export const MAX_CLAIM_CENTS = 10_000_00; // $10,000 on one claim
 
 export function labelFor(list, id) {
   return list.find((entry) => entry.id === id)?.label ?? id;
+}
+
+/* ---------------------------------------------------------------- reports */
+
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+/** "2026-12-14" → "2026-12": the monthly report an expense belongs to. */
+export function monthOf(date) {
+  return String(date).slice(0, 7);
+}
+
+/** "2026-12" → "December 2026". */
+export function monthLabel(month) {
+  const [y, m] = month.split("-").map(Number);
+  return `${MONTHS[m - 1]} ${y}`;
+}
+
+function addDays(date, days) {
+  const d = new Date(`${date}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+/**
+ * A month's report deadlines: due on the 5th of the next month, and still
+ * accepted for 30 days after that; from the day after `lastDay` it's locked
+ * until an admin reopens it.
+ */
+export function reportDeadlines(month) {
+  const [y, m] = month.split("-").map(Number);
+  const next = m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, "0")}`;
+  const due = `${next}-${String(POLICY.dueDay).padStart(2, "0")}`;
+  return { due, lastDay: addDays(due, POLICY.lateGraceDays) };
+}
+
+/**
+ * Where a month's report stands on `today` for adding to and sending:
+ * open (before the due date), late (past due, still accepted), or locked
+ * (more than 30 days late, unless an admin reopened it).
+ */
+export function reportWindow(month, today, report = null) {
+  const { due, lastDay } = reportDeadlines(month);
+  if (today <= due) return { state: "open", due, lastDay };
+  if (today <= lastDay || report?.reopened) return { state: "late", due, lastDay, reopened: Boolean(report?.reopened && today > lastDay) };
+  return { state: "locked", due, lastDay };
+}
+
+/* ----------------------------------------------------------------- policy */
+
+/** Dec 1 – Apr 30 is the higher hotel season. */
+function hotelSeason(date) {
+  const m = Number(String(date).slice(5, 7));
+  return m === 12 || m <= 4 ? "peak" : "offPeak";
+}
+
+export function hotelLimitCents(date, market) {
+  return POLICY.hotelCents[market === "high" ? "high" : "standard"][hotelSeason(date)];
+}
+
+/**
+ * Where an expense line goes past the T&E policy. `sameDayMealsCents` is
+ * the person's other travel meals on the same date. Approval in writing
+ * (approvedBy) answers the "needs approval" warnings.
+ */
+export function policyFlags(claim, { sameDayMealsCents = 0 } = {}) {
+  const flags = [];
+  const d = claim.details ?? {};
+  const approved = Boolean(d.approvedBy);
+  const market = d.market === "high" ? "high" : "standard";
+  const amount = claim.amountCents;
+
+  if (claim.category === "airfare") {
+    const limit = POLICY.airfareCents[d.longFlight ? "long" : "standard"];
+    if (amount > limit) flags.push(`Over the ${formatMoney(limit)} airfare limit${approved ? "" : ": needs an approved exception"}`);
+    else if (!approved) flags.push("Every flight needs written approval before booking");
+  } else if (amount > POLICY.approvalOverCents && !approved) {
+    flags.push(`Over ${formatMoney(POLICY.approvalOverCents)}: needs written approval`);
+  }
+
+  if (claim.category === "lodging") {
+    const nights = Math.max(1, Number(d.nights) || 1);
+    const limit = hotelLimitCents(claim.date, market);
+    const perNight = Math.round(amount / nights);
+    if (perNight > limit && !approved) {
+      flags.push(`${formatMoney(perNight)} a night is over the ${formatMoney(limit)} hotel limit (before taxes)`);
+    }
+  }
+
+  if (claim.category === "travel-meals") {
+    const limit = POLICY.travelMealsPerDayCents[market];
+    const day = amount + sameDayMealsCents;
+    if (day > limit && !approved) flags.push(`Travel meals that day total ${formatMoney(day)}, over the ${formatMoney(limit)} daily limit`);
+  }
+
+  if (claim.category === "account-support") {
+    const people = Math.max(1, Number(d.guests) || 1);
+    const limit = POLICY.accountSupportPerPersonCents[market];
+    const each = Math.round(amount / people);
+    if (each > limit && !approved) flags.push(`${formatMoney(each)} a person is over the ${formatMoney(limit)} limit: needs written approval`);
+    if (!claim.receipt) flags.push("Account support needs an itemized receipt");
+  } else if (!claim.receipt) {
+    flags.push(amount > POLICY.itemizedReceiptOverCents ? `No receipt: needs an itemized receipt over ${formatMoney(POLICY.itemizedReceiptOverCents)}` : "No proof of purchase");
+  }
+  return flags;
 }
 
 export function formatMoney(cents) {
@@ -88,9 +232,9 @@ export function periodNoun(period) {
 export function budgetStatus(budget, claims, today) {
   if (!budget || !(budget.amountCents > 0)) return null;
   const { from, to } = periodRange(budget.period, today);
-  const inPeriod = claims.filter((c) => COUNTED_STATUSES.includes(c.status) && c.date >= from && c.date <= to);
+  const inPeriod = claims.filter((c) => BUDGET_STATUSES.includes(c.status) && c.date >= from && c.date <= to);
   const usedCents = inPeriod.reduce((sum, c) => sum + c.amountCents, 0);
-  const pendingCents = inPeriod.filter((c) => c.status === "submitted").reduce((sum, c) => sum + c.amountCents, 0);
+  const pendingCents = inPeriod.filter((c) => c.status === "submitted" || c.status === "draft").reduce((sum, c) => sum + c.amountCents, 0);
   return {
     period: budget.period,
     from,
@@ -108,10 +252,10 @@ export function budgetStatus(budget, claims, today) {
  * claims; `budget` their budget status with this claim counted.
  */
 export function claimFlags(claim, { others = [], budget = null, today }) {
-  const flags = [];
-  if (!claim.receipt) {
-    flags.push(claim.amountCents > RECEIPT_REQUIRED_OVER_CENTS ? `No receipt on a claim over ${formatMoney(RECEIPT_REQUIRED_OVER_CENTS)}` : "No receipt");
-  }
+  const sameDayMealsCents = claim.category === "travel-meals"
+    ? others.filter((o) => o.id !== claim.id && o.category === "travel-meals" && o.date === claim.date && o.status !== "declined").reduce((n, o) => n + o.amountCents, 0)
+    : 0;
+  const flags = policyFlags(claim, { sameDayMealsCents });
   const twin = others.find(
     (o) =>
       o.id !== claim.id &&
