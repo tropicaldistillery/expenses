@@ -432,7 +432,8 @@ export function saveTeamTable(db, rows, { by, at }) {
     const rawEmail = String(src.email ?? "").trim();
     const budgetIn = src.budget && typeof src.budget === "object" ? src.budget : {};
     const amount = String(budgetIn.amount ?? "").trim();
-    if (!id && !name && !rawEmail && !amount) return;
+    const isAdmin = src.isAdmin === true;
+    if (!id && !name && !rawEmail && !amount && !isAdmin) return;
 
     const person = id ? team.people.find((p) => p.id === id) : null;
     const field = `rows.${i}`;
@@ -453,7 +454,7 @@ export function saveTeamTable(db, rows, { by, at }) {
     }
 
     const budget = readBudget({ amount, period: budgetIn.period }, errors, `${field}.budget`);
-    plan.push({ person, name, email, budget });
+    plan.push({ person, name, email, budget, isAdmin });
   });
 
   if (Object.keys(errors).length) throw new ValidationError("Some rows need attention.", errors);
@@ -464,7 +465,7 @@ export function saveTeamTable(db, rows, { by, at }) {
   const taken = codesInUse(team);
   const added = [];
   const updated = [];
-  for (const { person, name, email, budget } of plan) {
+  for (const { person, name, email, budget, isAdmin } of plan) {
     if (person) {
       let changed = false;
       if (person.name !== name) {
@@ -480,6 +481,10 @@ export function saveTeamTable(db, rows, { by, at }) {
         person.budgetSetAt = at;
         changed = true;
       }
+      if ((person.isAdmin === true) !== isAdmin) {
+        person.isAdmin = isAdmin;
+        changed = true;
+      }
       if (changed) updated.push(person);
       continue;
     }
@@ -488,6 +493,7 @@ export function saveTeamTable(db, rows, { by, at }) {
       fresh.budget = { ...budget };
       fresh.budgetSetAt = at;
     }
+    if (isAdmin) fresh.isAdmin = true;
     taken.add(fresh.code);
     team.people.push(fresh);
     added.push(fresh);
@@ -526,5 +532,6 @@ export function adminPerson(person, member = {}) {
     inviteExpiresAt: person.invite?.expiresAt ?? null,
     lastSignInAt: member.lastSignInAt ?? null,
     budget: person.budget ?? null,
+    isAdmin: person.isAdmin === true,
   };
 }

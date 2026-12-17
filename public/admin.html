@@ -46,16 +46,22 @@
         </div>
         <p class="muted">Approve and pay expense claims, see spending by person, and manage the team and budgets.</p>
         <div class="form-alert" role="alert" hidden></div>
-        <div class="field">
+        <div class="field" data-mode="person">
+          <label for="admin-email">Your email</label>
+          <input id="admin-email" name="email" type="email" autocomplete="username" maxlength="160">
+        </div>
+        <div class="field" data-mode="owner" hidden>
           <label for="admin-name">Your name</label>
           <input id="admin-name" name="name" type="text" autocomplete="name" maxlength="80">
           <p class="hint">Shown on each claim you approve, decline or pay.</p>
         </div>
         <div class="field">
-          <label for="admin-password">Admin password</label>
+          <label for="admin-password" id="admin-password-label">Your password</label>
           <input id="admin-password" name="password" type="password" autocomplete="current-password" required>
+          <p class="hint" data-mode="person">The same password you use for your own expenses.</p>
         </div>
         <button class="btn btn-block" type="submit">Sign in</button>
+        <button type="button" class="link-button" id="admin-mode-switch">Use the owner password instead</button>
       </form>
     </section>
 

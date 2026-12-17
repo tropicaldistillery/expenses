@@ -366,6 +366,36 @@ describe("the app", () => {
     assert.deepEqual([kai.budget.amountCents, kai.budget.period], [100000, "quarter"]);
   });
 
+  test("a team member ticked as Admin signs in to the console with their own login", async () => {
+    const people = (await admin.get("/api/admin/team")).json.people;
+    const rows = people.map((p) => ({ id: p.id, name: p.name, email: p.email, isAdmin: p.email === "jane@td.com", budget: { amount: p.budget ? String(p.budget.amountCents / 100) : "", period: p.budget?.period ?? "month" } }));
+    const saved = await admin.put("/api/admin/team", { rows });
+    assert.equal(saved.status, 200, saved.text);
+    assert.equal((await admin.get("/api/admin/team")).json.people.find((p) => p.email === "jane@td.com").isAdmin, true);
+
+    const janeAdmin = new Client();
+    assert.equal((await janeAdmin.post("/api/admin/session", { email: "jane@td.com", password: "wrong" })).status, 401);
+    const ok = await janeAdmin.post("/api/admin/session", { email: "jane@td.com", password: "mango season 2026" });
+    assert.equal(ok.status, 200, ok.text);
+    const session = await janeAdmin.get("/api/admin/session");
+    assert.equal(session.json.admin.name, "Jane Smith-Ray");
+    assert.equal(session.json.admin.owner, false);
+
+    // nobody approves or pays their own claims
+    const own = (await jane.get("/api/me")).json.claims[0];
+    const self = await janeAdmin.post("/api/admin/claims/decide", { ids: [own.id], status: "submitted" });
+    assert.equal(self.status, 403, self.text);
+    // and can't take away their own admin access
+    const selfRows = rows.map((r) => ({ ...r, isAdmin: false }));
+    assert.equal((await janeAdmin.put("/api/admin/team", { rows: selfRows })).status, 400);
+
+    // unticking ends the session at once and blocks signing in again
+    assert.equal((await admin.put("/api/admin/team", { rows: selfRows })).status, 200);
+    assert.equal((await janeAdmin.get("/api/admin/session")).status, 401);
+    assert.equal((await new Client().post("/api/admin/session", { email: "jane@td.com", password: "mango season 2026" })).status, 403);
+    assert.equal((await jane.get("/api/me")).status, 200, "their employee login still works");
+  });
+
   test("the team table needs the CSRF header", async () => {
     const r = await admin.request("PUT", "/api/admin/team", { body: { rows: [] }, csrf: false });
     assert.equal(r.status, 403);

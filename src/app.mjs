@@ -243,11 +243,20 @@ export async function createApp({ store, config, notify = () => {}, mailer = nul
     return { name: person.name || person.email, email: person.email, personId: person.id };
   }
 
-  function adminUser(req) {
+  // Two kinds of admin session: the owner password (with a typed name), or
+  // a team member ticked as an admin, signed in with their own login. The
+  // second ends as soon as the tick is removed or their password changes.
+  async function adminUser(req) {
     if (!adminFingerprint) return null;
     const payload = verifySession(secret, parseCookies(req.headers.cookie)[ADMIN_COOKIE]);
-    if (!payload || payload.role !== "admin" || payload.fp !== adminFingerprint) return null;
-    return { name: payload.name };
+    if (!payload || payload.role !== "admin") return null;
+    if (payload.pid) {
+      const person = (await teamAccess()).byId.get(payload.pid);
+      if (!person || person.isAdmin !== true || payload.pfp !== personFingerprint(person)) return null;
+      return { name: person.name || person.email, email: person.email, personId: person.id, owner: false };
+    }
+    if (payload.fp !== adminFingerprint) return null;
+    return { name: payload.name, owner: true };
   }
 
   function personSession(person) {
@@ -381,21 +390,63 @@ export async function createApp({ store, config, notify = () => {}, mailer = nul
     });
   }
 
+  function adminSessionCookie(req, payload) {
+    const maxAgeSeconds = ADMIN_SESSION_HOURS * 60 * 60;
+    const token = signSession(secret, { role: "admin", ...payload, exp: Date.now() + maxAgeSeconds * 1000 });
+    return sessionCookie(ADMIN_COOKIE, token, { maxAgeSeconds, secure: secureCookies(req) });
+  }
+
   async function adminSignIn({ req, res }) {
     const address = clientAddress(req);
     if (signInBlocked(address)) throw new ValidationError("Too many sign-in attempts. Wait 15 minutes and try again.", {}, 429);
     const body = await readJson(req);
+    if (body.email !== undefined) return personAdminSignIn(req, res, address, body);
     if (!safeEqual(String(body.password ?? ""), adminPassword)) {
       signInFailed(address);
       await delay(config.failureDelayMs ?? 400);
       throw new ValidationError("That password isn't right.", { password: "That password isn't right." }, 401);
     }
     const name = cleanLine(body.name, 80) || "Admin";
-    const maxAgeSeconds = ADMIN_SESSION_HOURS * 60 * 60;
-    const token = signSession(secret, { role: "admin", name, fp: adminFingerprint, exp: Date.now() + maxAgeSeconds * 1000 });
-    sendJson(res, 200, { ok: true, admin: { name } }, {
-      "Set-Cookie": sessionCookie(ADMIN_COOKIE, token, { maxAgeSeconds, secure: secureCookies(req) }),
+    sendJson(res, 200, { ok: true, admin: { name, owner: true } }, { "Set-Cookie": adminSessionCookie(req, { name, fp: adminFingerprint }) });
+  }
+
+  /** An admin's own login: their team email and password (or code), and the Admin tick. */
+  async function personAdminSignIn(req, res, address, body) {
+    const email = normalizeEmail(body.email);
+    const errors = {};
+    if (!isValidEmail(email)) errors.email = "Enter your email address.";
+    if (!String(body.password ?? "")) errors.password = "Enter your password.";
+    if (Object.keys(errors).length) throw new ValidationError("Some details need attention.", errors);
+    if (emailThrottle.blocked(email)) throw new ValidationError("Too many wrong tries for this email. Wait 15 minutes and try again.", {}, 429);
+    const { team } = await teamAccess({ fresh: true });
+    const person = await personForSignIn(team, email, body.password, safeEqual);
+    if (!person || person.isAdmin !== true) {
+      signInFailed(address);
+      emailThrottle.fail(email);
+      await delay(config.failureDelayMs ?? 400);
+      const message = person
+        ? "You don't have admin access. Ask an admin to tick Admin next to your name in Team & budgets."
+        : "That email and password don't match.";
+      throw new ValidationError(message, { password: message }, person ? 403 : 401);
+    }
+    const at = clock().toISOString();
+    await store.mutate((db) => {
+      db.members[person.email] = { ...db.members[person.email], name: person.name, lastSignInAt: at };
     });
+    const name = person.name || person.email;
+    sendJson(res, 200, { ok: true, admin: { name, email: person.email, owner: false } }, {
+      "Set-Cookie": adminSessionCookie(req, { pid: person.id, pfp: personFingerprint(person) }),
+    });
+  }
+
+  /** Nobody approves or pays their own claim. */
+  function notOwnClaims(db, claimIds, admin, verb) {
+    if (!admin.personId) return;
+    const wanted = new Set(Array.isArray(claimIds) ? claimIds.map(String) : []);
+    const own = db.claims.filter((c) => wanted.has(c.id) && c.personId === admin.personId);
+    if (own.length) {
+      throw new ValidationError(`You can't ${verb} your own claim (${own.map((c) => c.number).join(", ")}). Another admin has to. Nothing was changed.`, {}, 403);
+    }
   }
 
   /* ------------------------------------------------------------ receipts */
@@ -422,7 +473,7 @@ export async function createApp({ store, config, notify = () => {}, mailer = nul
 
   async function serveReceipt({ req, res, params }) {
     const id = params[0];
-    const admin = adminUser(req);
+    const admin = await adminUser(req);
     const user = admin ? null : await teamUser(req);
     if (!admin && !user) return sendJson(res, 401, { ok: false, error: "Sign in to see receipts." });
     const found = RECEIPT_ID_RE.test(id) ? await store.getReceipt(id) : null;
@@ -447,7 +498,7 @@ export async function createApp({ store, config, notify = () => {}, mailer = nul
     const mine = db.claims.filter((c) => c.personId === person.id);
     sendJson(res, 200, {
       ok: true,
-      user,
+      user: { ...user, isAdmin: person.isAdmin === true },
       today: today(),
       budget: budgetStatus(person.budget, mine, today()),
       claims: mine.slice().reverse().map(ownView),
@@ -586,7 +637,10 @@ export async function createApp({ store, config, notify = () => {}, mailer = nul
     ["POST", "/api/admin/claims/decide", "admin", async ({ req, res, admin }) => {
       const body = await readJson(req);
       const at = clock().toISOString();
-      const changed = await store.mutate((db) => decideClaims(db, body.ids, String(body.status ?? ""), { note: body.note, by: admin.name, at }));
+      const changed = await store.mutate((db) => {
+        notOwnClaims(db, body.ids, admin, "approve, decline or reopen");
+        return decideClaims(db, body.ids, String(body.status ?? ""), { note: body.note, by: admin.name, at });
+      });
       for (const claim of changed) if (claim.status !== "submitted") notify(`claim.${claim.status}`, claim);
       qbo.syncSoon(changed.map((c) => c.id));
       sendJson(res, 200, { ok: true, changed: changed.length });
@@ -596,7 +650,10 @@ export async function createApp({ store, config, notify = () => {}, mailer = nul
     ["POST", "/api/admin/claims/pay", "admin", async ({ req, res, admin }) => {
       const body = await readJson(req);
       const at = clock().toISOString();
-      const paid = await store.mutate((db) => payClaims(db, body.ids, { reference: body.reference, by: admin.name, at }));
+      const paid = await store.mutate((db) => {
+        notOwnClaims(db, body.ids, admin, "mark paid");
+        return payClaims(db, body.ids, { reference: body.reference, by: admin.name, at });
+      });
       for (const claim of paid) notify("claim.paid", claim);
       qbo.syncSoon(paid.map((c) => c.id));
       sendJson(res, 200, { ok: true, paid: paid.length, totalCents: paid.reduce((n, c) => n + c.amountCents, 0) });
@@ -635,6 +692,10 @@ export async function createApp({ store, config, notify = () => {}, mailer = nul
     // The whole team table at once: { rows: [{ id?, name, email, budget }], invite }
     ["PUT", "/api/admin/team", "admin", async ({ req, res, admin }) => {
       const body = await readJson(req);
+      const ownRow = Array.isArray(body.rows) ? body.rows.find((r) => r && admin.personId && r.id === admin.personId) : null;
+      if (ownRow && ownRow.isAdmin !== true) {
+        throw new ValidationError("You can't remove your own admin access. Ask another admin.", {}, 400);
+      }
       const result = await store.mutate((db) => saveTeamTable(db, body.rows, { by: admin.name, at: clock().toISOString() }));
       accessChanged();
       const invites = body.invite === true && result.added.length ? await sendInvites(req, result.added.map((p) => p.id), admin.name) : [];
@@ -654,7 +715,8 @@ export async function createApp({ store, config, notify = () => {}, mailer = nul
       sendJson(res, 200, { ok: true, person: { ...adminPerson(person), code: person.code ?? null } });
     }],
 
-    ["DELETE", new RegExp(`^/api/admin/team/${ID}$`), "admin", async ({ res, params }) => {
+    ["DELETE", new RegExp(`^/api/admin/team/${ID}$`), "admin", async ({ res, params, admin }) => {
+      if (admin.personId === params[0]) throw new ValidationError("You can't remove yourself. Ask another admin.", {}, 400);
       const removed = await store.mutate((db) => removePerson(db, params[0]));
       accessChanged();
       sendJson(res, 200, { ok: true, removed: { id: removed.id, name: removed.name, email: removed.email } });
@@ -817,11 +879,11 @@ export async function createApp({ store, config, notify = () => {}, mailer = nul
       ctx.user = await teamUser(req);
       if (!ctx.user) return sendJson(res, 401, { ok: false, error: "Your session has ended. Sign in again." });
     } else if (route.access === "admin-page") {
-      ctx.admin = adminUser(req);
+      ctx.admin = await adminUser(req);
     } else if (route.access === "admin" || route.access === "admin-signin") {
       if (!adminPassword) return sendJson(res, 404, { ok: false, error: "The admin console is off. Set ADMIN_PASSWORD to turn it on." });
       if (route.access === "admin") {
-        ctx.admin = adminUser(req);
+        ctx.admin = await adminUser(req);
         if (!ctx.admin) return sendJson(res, 401, { ok: false, error: "Sign in to the admin console." });
       }
     }

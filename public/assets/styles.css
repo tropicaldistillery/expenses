@@ -4881,3 +4881,15 @@ iframe.receipt-view {
 .team-actions .btn[hidden] {
   display: none;
 }
+.team-table .admin-cell {
+  text-align: center;
+  vertical-align: middle;
+}
+.team-table .admin-cell input {
+  width: 20px;
+  height: 20px;
+  accent-color: var(--pink);
+}
+.signin-card #admin-mode-switch {
+  justify-self: center;
+}

@@ -20,7 +20,16 @@ one Postgres database on Render.
 - Follow each claim from waiting to approved to paid. They can change or
   withdraw a claim while it's waiting, and fix and resubmit a declined one.
 
-**Admin** (`/admin`, opened with `ADMIN_PASSWORD`)
+**Admin** (`/admin`)
+
+Admins are team members with **Admin** ticked in Team & budgets. They sign
+in at `/admin` with their own email and password, and every approval and
+payment is recorded under their name. Untick it and their admin access ends
+at once; their own expenses keep working. Nobody can approve or pay their
+own claims, or remove their own admin access. `ADMIN_PASSWORD` is the owner
+login ("Use the owner password instead"), for setting up the first admins
+and for getting back in.
+
 - **To approve:** claims oldest first, with the receipt, and warnings for no
   receipt, a possible duplicate, over 90 days old, or over budget. Approve or
   decline one at a time or in bulk. Declining needs a reason, which is

@@ -50,16 +50,51 @@ async function adminApi(path, options) {
 
 /* --------------------------------------------------------------- sign-in */
 
+// Admins sign in with their own team email and password; the owner
+// password (ADMIN_PASSWORD) is the fallback, with a typed name.
+let signInMode = "person";
+
+function remembered(key) {
+  try {
+    return localStorage.getItem(key) || "";
+  } catch {
+    return "";
+  }
+}
+
+function remember(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // ignore
+  }
+}
+
+function setSignInMode(mode) {
+  signInMode = mode;
+  const form = $("#admin-signin-form");
+  for (const node of form.querySelectorAll("[data-mode]")) node.hidden = node.dataset.mode !== mode;
+  $("#admin-password-label").textContent = mode === "owner" ? "Owner password" : "Your password";
+  $("#admin-mode-switch").textContent = mode === "owner" ? "Sign in with your own email instead" : "Use the owner password instead";
+  clearFieldErrors(form);
+  setAlert($(".form-alert", form), "");
+  remember("tdexp:admin-mode", mode);
+}
+
+$("#admin-mode-switch").addEventListener("click", () => {
+  setSignInMode(signInMode === "owner" ? "person" : "owner");
+  (signInMode === "owner" ? $("#admin-name") : $("#admin-email")).focus();
+});
+
 function showSignIn() {
   $("#admin-app").hidden = true;
   $("#admin-chip").hidden = true;
   $("#admin-signin").hidden = false;
-  try {
-    $("#admin-name").value = localStorage.getItem("tdexp:admin-name") || "";
-  } catch {
-    // ignore
-  }
-  ($("#admin-name").value ? $("#admin-password") : $("#admin-name")).focus();
+  $("#admin-name").value = remembered("tdexp:admin-name");
+  $("#admin-email").value = remembered("tdexp:admin-email");
+  setSignInMode(remembered("tdexp:admin-mode") === "owner" ? "owner" : "person");
+  const first = signInMode === "owner" ? $("#admin-name") : $("#admin-email");
+  (first.value ? $("#admin-password") : first).focus();
 }
 
 $("#admin-signin-form").addEventListener("submit", async (event) => {
@@ -70,12 +105,15 @@ $("#admin-signin-form").addEventListener("submit", async (event) => {
   const button = form.querySelector("button[type=submit]");
   button.disabled = true;
   try {
-    const name = $("#admin-name").value.trim();
-    await api("/api/admin/session", { method: "POST", body: { name, password: $("#admin-password").value } });
-    try {
-      localStorage.setItem("tdexp:admin-name", name);
-    } catch {
-      // ignore
+    const password = $("#admin-password").value;
+    if (signInMode === "owner") {
+      const name = $("#admin-name").value.trim();
+      await api("/api/admin/session", { method: "POST", body: { name, password } });
+      remember("tdexp:admin-name", name);
+    } else {
+      const email = $("#admin-email").value.trim();
+      await api("/api/admin/session", { method: "POST", body: { email, password } });
+      remember("tdexp:admin-email", email);
     }
     $("#admin-password").value = "";
     await start();
@@ -894,7 +932,7 @@ function periodSelect(name, selected = "month") {
 let teamDraft = null;
 let teamRowKey = 0;
 
-const blankRow = () => ({ key: ++teamRowKey, id: null, name: "", email: "", amount: "", period: "month" });
+const blankRow = () => ({ key: ++teamRowKey, id: null, name: "", email: "", amount: "", period: "month", isAdmin: false });
 
 function dollars(cents) {
   return cents % 100 ? (cents / 100).toFixed(2) : String(cents / 100);
@@ -908,6 +946,7 @@ function savedRow(person) {
     email: person.email,
     amount: person.budget ? dollars(person.budget.amountCents) : "",
     period: person.budget?.period ?? "month",
+    isAdmin: person.isAdmin === true,
   };
 }
 
@@ -918,7 +957,7 @@ function freshDraft() {
   return rows;
 }
 
-const isBlank = (row) => !row.id && !row.name.trim() && !row.email.trim() && !row.amount.trim();
+const isBlank = (row) => !row.id && !row.name.trim() && !row.email.trim() && !row.amount.trim() && !row.isAdmin;
 
 /** How many rows differ from what's saved. */
 function teamChanges() {
@@ -931,8 +970,12 @@ function teamChanges() {
       continue;
     }
     const before = saved.get(row.id);
+    if (!before) {
+      changes += 1;
+      continue;
+    }
     const budgetChanged = row.amount.trim() !== before.amount || (row.amount.trim() && row.period !== before.period);
-    if (!before || row.name.trim() !== before.name || row.email.trim().toLowerCase() !== before.email || budgetChanged) changes += 1;
+    if (row.name.trim() !== before.name || row.email.trim().toLowerCase() !== before.email || budgetChanged || row.isAdmin !== before.isAdmin) changes += 1;
   }
   return changes;
 }
@@ -1068,6 +1111,30 @@ function renderTeam() {
     return input;
   }
 
+  function adminBox(row, person) {
+    const self = Boolean(person && state.admin?.personId === person.id);
+    const box = el("input", {
+      type: "checkbox",
+      checked: row.isAdmin,
+      disabled: self,
+      "aria-label": `Admin: ${row.name || row.email || "this person"} can approve and pay claims`,
+      title: self ? "You can't remove your own admin access. Ask another admin." : "Can sign in to the admin console",
+    });
+    box.addEventListener("change", () => {
+      row.isAdmin = box.checked;
+      if (isLastRow(row) && !isBlank(row)) {
+        teamDraft.push(blankRow());
+        drawRows();
+      }
+      refreshSave();
+    });
+    return box;
+  }
+
+  function isLastRow(row) {
+    return teamDraft[teamDraft.length - 1] === row;
+  }
+
   function rowFor(row, index) {
     const person = row.id ? people.get(row.id) : null;
     const who = row.name || row.email || "this person";
@@ -1094,6 +1161,7 @@ function renderTeam() {
         { class: "small" },
         person ? (person.hasPassword ? "Password set" : person.invitedAt ? `Invited ${formatDate(person.invitedAt)}` : "Not invited yet") : el("span", { class: "muted", text: "Added when you save" })
       ),
+      el("td", { class: "admin-cell" }, adminBox(row, person)),
       el(
         "td",
         { class: "num row-actions" },
@@ -1143,7 +1211,7 @@ function renderTeam() {
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     setAlert(alertBox, "");
-    const rows = teamDraft.map((r) => ({ id: r.id, name: r.name, email: r.email, budget: { amount: r.amount, period: r.period } }));
+    const rows = teamDraft.map((r) => ({ id: r.id, name: r.name, email: r.email, isAdmin: r.isAdmin, budget: { amount: r.amount, period: r.period } }));
     saveButton.disabled = true;
     try {
       const result = await adminApi("/api/admin/team", { method: "PUT", body: { rows, invite: inviteBox.checked } });
@@ -1185,6 +1253,7 @@ function renderTeam() {
             el("th", { text: "Per" }),
             el("th", { text: "Used" }),
             el("th", { text: "Sign-in" }),
+            el("th", { text: "Admin", title: "Admins sign in to this console with their own email and password" }),
             el("th", {}, el("span", { class: "sr-only", text: "Actions" }))
           )
         ),
