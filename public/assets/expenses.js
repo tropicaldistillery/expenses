@@ -127,14 +127,22 @@ function renderSummary() {
   clear(
     $("#brand-cards"),
     brand.map((b) =>
-      el(
-        "div",
-        { class: "card budget-card" },
-        el("div", { class: "kpi-label", text: `${b.name} brand budget left ${periodNoun(b.period)}` }),
-        el("div", { class: `budget-left${b.over ? " over" : ""}`, text: b.over ? `${formatMoney(-b.leftCents)} over` : formatMoney(b.leftCents) }),
-        meter(b),
-        el("div", { class: "meter-legend" }, el("span", { text: `${formatMoney(b.usedCents)} of ${formatMoney(b.amountCents)} used by the team` }))
-      )
+      b.loaded
+        ? el(
+            "div",
+            { class: "card budget-card" },
+            el("div", { class: "kpi-label", text: `${b.name} brand budget left in ${monthLabel(b.month).split(" ")[0]}` }),
+            el("div", { class: `budget-left${b.over ? " over" : ""}`, text: b.over ? `${formatMoney(-b.leftCents)} over` : formatMoney(b.leftCents) }),
+            meter(b),
+            el("div", { class: "meter-legend" }, el("span", { text: `${formatMoney(b.usedCents)} of ${formatMoney(b.amountCents)} used by the team` }))
+          )
+        : el(
+            "div",
+            { class: "card kpi" },
+            el("div", { class: "kpi-label", text: `${b.name} brand budget` }),
+            el("div", { class: "kpi-value money", text: "—" }),
+            el("div", { class: "kpi-sub", text: `${monthLabel(b.month).split(" ")[0]}'s budget is set once ${monthLabel(b.salesMonth).split(" ")[0]} sales are loaded. ${formatMoney(b.usedCents)} used so far.` })
+          )
     )
   );
 }
@@ -336,9 +344,12 @@ function updateMarketHint() {
   if (category === "account-support") text = `Limit ${formatMoney(POLICY.accountSupportPerPersonCents[market])} a person, tax and tip included. ${text}`;
   $("#market-hint").textContent = text;
   const b = (me.brand ?? []).find((x) => x.state === $("#d-state").value);
-  $("#brand-hint").textContent = b
-    ? `${b.over ? `${formatMoney(-b.leftCents)} over` : `${formatMoney(b.leftCents)} left`} of ${formatMoney(b.amountCents)} ${periodNoun(b.period)}. For our brand poured in an account; meals with buyers are Account Support.`
-    : "For our brand poured in an account; meals with buyers are Account Support.";
+  const left = b?.loaded
+    ? `${b.over ? `${formatMoney(-b.leftCents)} over` : `${formatMoney(b.leftCents)} left`} of ${formatMoney(b.amountCents)} this month. `
+    : b
+      ? `This month's budget is set once last month's sales are loaded. `
+      : "";
+  $("#brand-hint").textContent = `${left}For our brand poured in an account; meals with buyers are Account Support.`;
 }
 
 function readDetails() {
@@ -444,13 +455,13 @@ function updateChecks() {
   box.hidden = true;
   if (category === "brand-pull") {
     const b = (me.brand ?? []).find((x) => x.state === $("#d-state").value);
-    if (!b || !amount || !date) return;
-    const { from, to } = periodRange(b.period, me.today);
+    if (!b?.loaded || !amount || !date) return;
+    const { from, to } = periodRange("month", me.today);
     if (date < from || date > to) return;
     const before = editing && isBrandClaim(editing) && editing.details?.state === b.state && BUDGET_STATUSES.includes(editing.status) && editing.date >= from && editing.date <= to ? editing.amountCents : 0;
     const after = b.usedCents - before + amount;
     if (after <= b.amountCents) return;
-    box.textContent = `This puts the ${b.name} brand budget ${formatMoney(after - b.amountCents)} over its ${formatMoney(b.amountCents)} ${periodNoun(b.period)}. You can still add it; the admin will see that it's over.`;
+    box.textContent = `This puts the ${b.name} brand budget ${formatMoney(after - b.amountCents)} over its ${formatMoney(b.amountCents)} this month. You can still add it; the admin will see that it's over.`;
     box.hidden = false;
     return;
   }

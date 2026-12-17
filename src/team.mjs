@@ -549,37 +549,39 @@ export function adminPerson(person, member = {}) {
 /* ---------------------------------------------------------- brand budgets */
 
 /**
- * Save every state's brand budget at once: rows of { state, amount, period }.
- * A state left out, or with no amount, has its budget taken away (its
- * claims stay). Errors are keyed "brand.<index>.<field>".
+ * Load one month's case sales by state, which make the next month's brand
+ * budgets: { month: "2026-11", rate: "2.00", rows: [{ state, cases }] }.
+ * The month's list is replaced as a whole; a state left out has no budget
+ * the month after. Errors are keyed "brand.<index>.<field>".
  */
-export function saveBrandBudgets(db, rows, { by, at }) {
-  if (!Array.isArray(rows)) throw new ValidationError("There's nothing to save.", {});
-  if (rows.length > 60) throw new ValidationError("That's more states than there are.", {});
+export function saveBrandSales(db, body, { by, at, today }) {
+  const src = body && typeof body === "object" ? body : {};
   const errors = {};
-  const next = {};
+  const month = String(src.month ?? "");
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) errors.month = "Choose the month the cases were sold.";
+  else if (month > today.slice(0, 7)) errors.month = "That month hasn't happened yet.";
+  const rateCents = parseMoney(src.rate ?? "2");
+  if (!rateCents) errors.rate = "Enter the amount a case, like 2.00.";
+  const rows = Array.isArray(src.rows) ? src.rows : [];
+  if (rows.length > 60) throw new ValidationError("That's more states than there are.", {});
+  const cases = {};
   rows.forEach((row, i) => {
-    const src = row && typeof row === "object" ? row : {};
-    const stateText = String(src.state ?? "").trim();
-    const amount = String(src.amount ?? "").trim();
-    if (!stateText && !amount) return;
+    const r = row && typeof row === "object" ? row : {};
+    const stateText = String(r.state ?? "").trim();
+    const casesText = String(r.cases ?? "").trim().replace(/[,\s]/g, "");
+    if (!stateText && !casesText) return;
     const field = `brand.${i}`;
     const { codes, unknown } = parseStates(stateText);
     if (!stateText) errors[`${field}.state`] = "Choose the state.";
     else if (unknown.length || codes.length !== 1) errors[`${field}.state`] = "Choose one state.";
-    else if (next[codes[0]] !== undefined) errors[`${field}.state`] = `${stateName(codes[0])} is in the list twice.`;
-    const budget = readBudget({ amount, period: src.period }, errors, `${field}.budget`);
-    if (!amount && !errors[`${field}.state`]) errors[`${field}.budget`] = "Enter the brand budget.";
-    if (codes.length === 1 && next[codes[0]] === undefined) next[codes[0]] = budget;
+    else if (cases[codes[0]] !== undefined) errors[`${field}.state`] = `${stateName(codes[0])} is in the list twice.`;
+    const n = Number(casesText);
+    if (!/^\d{1,7}$/.test(casesText)) errors[`${field}.cases`] = "Enter the cases sold, like 1200.";
+    if (codes.length === 1 && cases[codes[0]] === undefined) cases[codes[0]] = n;
   });
-  if (Object.keys(errors).length) throw new ValidationError("Some states need attention.", errors);
-  const before = db.brandBudgets ?? {};
-  db.brandBudgets = {};
-  for (const [code, budget] of Object.entries(next)) {
-    if (!budget) continue;
-    const old = before[code];
-    const same = old && old.amountCents === budget.amountCents && old.period === budget.period;
-    db.brandBudgets[code] = same ? old : { ...budget, setAt: at, setBy: by };
-  }
-  return db.brandBudgets;
+  if (Object.keys(errors).length) throw new ValidationError("Some details need attention.", errors);
+  db.brandSales ??= {};
+  if (!Object.keys(cases).length) delete db.brandSales[month];
+  else db.brandSales[month] = { rateCents, cases, setAt: at, setBy: by };
+  return db.brandSales[month] ?? null;
 }

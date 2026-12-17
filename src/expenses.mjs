@@ -19,6 +19,8 @@ import {
   OBJECTIVES,
   STATUSES,
   TRANSITIONS,
+  BRAND_RATE_CENTS,
+  BUDGET_STATUSES,
   US_STATES,
   brandBudgetStatus,
   budgetStatus,
@@ -29,6 +31,8 @@ import {
   monthLabel,
   monthOf,
   parseMoney,
+  periodRange,
+  previousMonth,
   reportDeadlines,
   reportWindow,
 } from "../public/assets/shared.js";
@@ -160,7 +164,7 @@ function assertReportOpen(db, personId, month, today) {
 /** Bring older data up to date: the policy's categories (and their QuickBooks accounts). */
 export function migrate(db) {
   db.reports ??= {};
-  db.brandBudgets ??= {};
+  db.brandSales ??= {};
   let changed = false;
   for (const claim of db.claims) {
     const next = LEGACY_CATEGORIES[claim.category];
@@ -192,35 +196,75 @@ export function migrate(db) {
 
 /* ----------------------------------------------------------- brand budgets */
 
+// A state's brand budget for a month is so much a case (BRAND_RATE_CENTS, $2)
+// times the cases it sold the month before, loaded by an admin each month:
+// db.brandSales["2026-11"] = { rateCents: 200, cases: { FL: 1200, GA: 400 } }
+// makes December's budgets FL $2,400 and GA $800. Unused budget doesn't carry over.
+
+/** Every state that has ever had sales loaded. */
+export function brandStatesKnown(db) {
+  const codes = new Set();
+  for (const month of Object.values(db.brandSales ?? {})) for (const code of Object.keys(month.cases ?? {})) codes.add(code);
+  return [...codes].sort((a, b) => stateName(a).localeCompare(stateName(b)));
+}
+
+/** A state's brand budget for `month` ("2026-12"), or null when last month's sales aren't loaded. */
+export function brandBudgetFor(db, code, month) {
+  const salesMonth = previousMonth(month);
+  const sales = db.brandSales?.[salesMonth];
+  const cases = sales?.cases?.[code];
+  if (!Number.isInteger(cases)) return null;
+  const rateCents = sales.rateCents ?? BRAND_RATE_CENTS;
+  return { amountCents: cases * rateCents, period: "month", cases, rateCents, salesMonth };
+}
+
 /**
  * The states someone may charge brand pull-through to: the states they're
- * assigned in Team & budgets that have a brand budget, or, with no states
- * assigned, every state with a brand budget.
+ * assigned in Team & budgets, or, with none assigned, every state that has
+ * had sales loaded.
  */
 export function brandStatesFor(db, person) {
-  const budgeted = Object.keys(db.brandBudgets ?? {}).filter((code) => db.brandBudgets[code]?.amountCents > 0);
-  const mine = Array.isArray(person?.states) && person.states.length ? budgeted.filter((code) => person.states.includes(code)) : budgeted;
-  return mine.sort((a, b) => stateName(a).localeCompare(stateName(b)));
+  const known = brandStatesKnown(db);
+  return Array.isArray(person?.states) && person.states.length ? known.filter((code) => person.states.includes(code)) : known;
 }
 
 function assertBrandState(db, person, input) {
   if (!isBrandClaim(input)) return;
   const allowed = brandStatesFor(db, person);
   if (!allowed.length) {
-    throw new ValidationError("No state brand budget is open to you yet. Ask an admin to set one up.", { "details.state": "No brand budget is open to you yet." });
+    throw new ValidationError("No state brand budget is open to you yet. Ask an admin.", { "details.state": "No brand budget is open to you yet." });
   }
   if (!allowed.includes(input.details?.state)) {
     throw new ValidationError("Choose one of your states.", { "details.state": `You can charge ${allowed.map(stateName).join(", ")}.` });
   }
 }
 
-/** Each state's brand budget for the current period, with what's used. */
+/**
+ * Each state's brand budget for one month (the one holding `day`), with
+ * what's used. `loaded` is false until the month before's sales are in.
+ */
+export function brandStatus(db, code, day) {
+  const month = monthOf(day);
+  const budget = brandBudgetFor(db, code, month);
+  const base = { state: code, name: stateName(code), month, salesMonth: previousMonth(month) };
+  if (budget) {
+    return { ...base, loaded: true, cases: budget.cases, rateCents: budget.rateCents, ...brandBudgetStatus(budget, db.claims, code, day) };
+  }
+  const { from, to } = periodRange("month", day);
+  const mine = db.claims.filter((c) => isBrandClaim(c) && c.details?.state === code && BUDGET_STATUSES.includes(c.status) && c.date >= from && c.date <= to);
+  return {
+    ...base,
+    loaded: false,
+    period: "month",
+    amountCents: 0,
+    usedCents: mine.reduce((n, c) => n + c.amountCents, 0),
+    pendingCents: mine.filter((c) => c.status === "submitted" || c.status === "draft").reduce((n, c) => n + c.amountCents, 0),
+  };
+}
+
+/** Every state's brand budget this month (or only `states`), A to Z. */
 export function brandReport(db, today, { states = null } = {}) {
-  const codes = states ?? Object.keys(db.brandBudgets ?? {});
-  return codes
-    .filter((code) => db.brandBudgets?.[code]?.amountCents > 0)
-    .map((code) => ({ state: code, name: stateName(code), ...brandBudgetStatus(db.brandBudgets[code], db.claims, code, today) }))
-    .sort((a, b) => a.name.localeCompare(b.name));
+  return (states ?? brandStatesKnown(db)).map((code) => brandStatus(db, code, today));
 }
 
 /* -------------------------------------------------------------- employees */
@@ -502,7 +546,7 @@ export function adminView(claim, db, { today }) {
   // over: a claim that fit isn't flagged because of a later one.
   const upToThis = theirs.filter((c) => c.createdAt <= claim.createdAt);
   const budget = person?.budget && COUNTED_STATUSES.includes(claim.status) ? budgetStatus(person.budget, upToThis, claim.date) : null;
-  const stateBudget = isBrandClaim(claim) ? db.brandBudgets?.[claim.details?.state] : null;
+  const stateBudget = isBrandClaim(claim) ? brandBudgetFor(db, claim.details?.state, monthOf(claim.date)) : null;
   const brand =
     stateBudget && COUNTED_STATUSES.includes(claim.status)
       ? brandBudgetStatus(stateBudget, db.claims.filter((c) => c.createdAt <= claim.createdAt), claim.details.state, claim.date)
@@ -558,7 +602,7 @@ export function spendingReport(db, { from, to, today }) {
   for (const claim of inRange) byCategory[claim.category] = (byCategory[claim.category] ?? 0) + claim.amountCents;
   // Brand pull-through by state, in the chosen dates, beside each state's budget now.
   const brandInRange = inRange.filter(isBrandClaim);
-  const brandStates = [...new Set([...Object.keys(db.brandBudgets ?? {}).filter((code) => db.brandBudgets[code]?.amountCents > 0), ...brandInRange.map((c) => c.details?.state).filter(Boolean)])];
+  const brandStates = [...new Set([...brandStatesKnown(db), ...brandInRange.map((c) => c.details?.state).filter(Boolean)])];
   const brand = brandStates
     .map((code) => {
       const mine = brandInRange.filter((c) => c.details?.state === code);
@@ -568,7 +612,7 @@ export function spendingReport(db, { from, to, today }) {
         claims: mine.length,
         totalCents: mine.reduce((n, c) => n + c.amountCents, 0),
         byStatus: Object.fromEntries(COUNTED_STATUSES.map((st) => [st, mine.filter((c) => c.status === st).reduce((n, c) => n + c.amountCents, 0)])),
-        budget: db.brandBudgets?.[code] ? brandBudgetStatus(db.brandBudgets[code], db.claims, code, today) : null,
+        budget: brandStatus(db, code, today),
       };
     })
     .sort((a, b) => a.name.localeCompare(b.name));

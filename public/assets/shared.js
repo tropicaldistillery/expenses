@@ -140,6 +140,15 @@ export function monthOf(date) {
   return String(date).slice(0, 7);
 }
 
+/** "2027-01" → "2026-12". */
+export function previousMonth(month) {
+  const [y, m] = month.split("-").map(Number);
+  return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, "0")}`;
+}
+
+/** What a state's brand budget is made of: so much a case sold the month before. */
+export const BRAND_RATE_CENTS = 200;
+
 /** "2026-12" → "December 2026". */
 export function monthLabel(month) {
   const [y, m] = month.split("-").map(Number);

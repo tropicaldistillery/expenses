@@ -47,7 +47,7 @@ import {
   MAX_PEOPLE,
   acceptInvite,
   addPeople,
-  saveBrandBudgets,
+  saveBrandSales,
   saveTeamTable,
   adminPerson,
   applyBudgets,
@@ -737,14 +737,16 @@ export async function createApp({ store, config, notify = () => {}, mailer = nul
     // Admin: team and budgets
     ["GET", "/api/admin/team", "admin", async ({ res }) => {
       const db = await store.read();
-      sendJson(res, 200, { ok: true, people: teamReport(db), brand: brandReport(db, today()), inviteEmail: Boolean(mailer?.enabled) });
+      sendJson(res, 200, { ok: true, people: teamReport(db), brand: brandReport(db, today()), brandSales: db.brandSales ?? {}, inviteEmail: Boolean(mailer?.enabled) });
     }],
 
-    // Every state's brand budget at once: { rows: [{ state, amount, period }] }
-    ["PUT", "/api/admin/brand-budgets", "admin", async ({ req, res, admin }) => {
+    // One month's case sales by state, which set the next month's brand
+    // budgets: { month: "2026-11", rate: "2.00", rows: [{ state, cases }] }
+    ["PUT", "/api/admin/brand-sales", "admin", async ({ req, res, admin }) => {
       const body = await readJson(req);
-      await store.mutate((db) => saveBrandBudgets(db, body.rows, { by: admin.name, at: clock().toISOString() }));
-      sendJson(res, 200, { ok: true, brand: brandReport(await store.read(), today()) });
+      await store.mutate((db) => saveBrandSales(db, body, { by: admin.name, at: clock().toISOString(), today: today() }));
+      const db = await store.read();
+      sendJson(res, 200, { ok: true, brand: brandReport(db, today()), brandSales: db.brandSales ?? {} });
     }],
 
     // { entries, budget: { amount, period }, invite }

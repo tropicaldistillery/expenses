@@ -5148,22 +5148,75 @@ fieldset.detail-set > .hint {
   margin-top: 16px;
 }
 
-/* A small credit at the very bottom of every page, the installed app included. */
+/* A small credit: under tropicaldistillery.com in the footer, at the foot
+   of pages without one, and in the installed app (which hides the footer). */
 .powered-by {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
   margin: 0;
   padding: 10px 24px 14px;
-  text-align: center;
   font-size: 11px;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.03em;
   color: var(--muted);
+  opacity: 0.75;
 }
-.site-footer ~ .powered-by {
-  padding-top: 0;
-  background: var(--deep);
+.powered-by img {
+  width: 12px;
+  height: 12px;
+}
+.footer-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+.site-footer .powered-by {
+  padding: 0;
   color: rgba(255, 250, 245, 0.55);
+  opacity: 1;
 }
-.is-app .site-footer ~ .powered-by {
-  padding-top: 10px;
-  background: none;
-  color: var(--muted);
+.powered-by-app {
+  display: none;
+}
+.is-app .powered-by-app {
+  display: flex;
+}
+@media (max-width: 720px) {
+  .footer-meta {
+    align-items: flex-start;
+  }
+}
+
+.brand-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  margin-bottom: 14px;
+}
+.brand-controls label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.brand-controls input[type="month"] {
+  padding: 8px 10px;
+  border-radius: 10px;
+}
+.brand-controls .rate-cell .money-prefix {
+  left: 12px;
+  top: 10px;
+}
+.brand-controls .rate-input {
+  width: 110px;
+  padding: 8px 10px 8px 22px;
+  border-radius: 10px;
+}
+.brand-table td.num input {
+  text-align: right;
+  max-width: 160px;
+}
+.brand-total {
+  margin: 10px 0 0;
 }
