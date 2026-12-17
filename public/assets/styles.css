@@ -5147,3 +5147,23 @@ fieldset.detail-set > .hint {
 #panel-spending .card + .card {
   margin-top: 16px;
 }
+
+/* A small credit at the very bottom of every page, the installed app included. */
+.powered-by {
+  margin: 0;
+  padding: 10px 24px 14px;
+  text-align: center;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.site-footer ~ .powered-by {
+  padding-top: 0;
+  background: var(--deep);
+  color: rgba(255, 250, 245, 0.55);
+}
+.is-app .site-footer ~ .powered-by {
+  padding-top: 10px;
+  background: none;
+  color: var(--muted);
+}

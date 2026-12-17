@@ -7,7 +7,7 @@
 //  - the logo, icons and styles are kept so that page looks right.
 // API calls, receipts and everything else go straight to the network.
 
-const VERSION = "v1";
+const VERSION = "v2";
 const CACHE = `td-expenses-${VERSION}`;
 const OFFLINE = "/assets/app/offline.html";
 const PRECACHE = [OFFLINE, "/assets/styles.css", "/assets/app/icon-192.png"];
