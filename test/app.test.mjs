@@ -11,6 +11,7 @@ import { claimsToCsv, csvCell } from "../src/expenses.mjs";
 import { parseBudgetLines } from "../src/team.mjs";
 import { budgetStatus, claimFlags, parseMoney, periodRange } from "../public/assets/shared.js";
 import { openStore } from "../src/store/index.mjs";
+import { SCAN_MODEL, checkScan, createScanner } from "../src/scan.mjs";
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const ADMIN_PASSWORD = "admin-password-for-tests";
@@ -23,6 +24,19 @@ let server;
 let base;
 let dir;
 const sent = [];
+// A stand-in for the Claude API: records each request, answers with scanReply.
+const scanRequests = [];
+let scanReply = {};
+const fakeClaude = {
+  beta: {
+    messages: {
+      create: async (request) => {
+        scanRequests.push(request);
+        return { stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify(scanReply) }] };
+      },
+    },
+  },
+};
 
 class Client {
   cookies = new Map();
@@ -77,6 +91,7 @@ before(async () => {
     config: { adminPassword: ADMIN_PASSWORD, publicDir: path.join(ROOT, "public"), cookieSecure: "never", failureDelayMs: 0, timeZone: "America/New_York" },
     notify,
     clock: () => new Date("2026-12-15T15:00:00Z"),
+    scanner: createScanner({ client: fakeClaude }),
   });
   server = http.createServer(handler);
   await new Promise((resolve) => server.listen(0, resolve));
@@ -343,6 +358,34 @@ describe("the app", () => {
     // once sent, it locks again
     assert.equal((await jane.post("/api/claims", october)).status, 409);
     assert.equal((await jane.post("/api/reports/2026-11/submit", {})).json.late, true);
+  });
+
+  test("a receipt is read to fill in the form, keeping only sensible values", async () => {
+    assert.equal((await jane.get("/api/me")).json.scanOn, true);
+    const up = await jane.request("POST", "/api/receipts", { raw: JPEG, type: "image/jpeg" });
+    const id = up.json.receipt.id;
+    scanReply = { isReceipt: true, merchant: "  Hotel  Haya ", date: "2026-12-12", total: "642.18", currency: "USD", category: "lodging", nights: 2, highCostMarket: false };
+    const r = await jane.post(`/api/receipts/${id}/scan`, {});
+    assert.equal(r.status, 200, r.text);
+    assert.deepEqual(r.json.fields, { merchant: "Hotel Haya", date: "2026-12-12", amount: "642.18", category: "lodging", nights: 2, market: "standard" });
+    const request = scanRequests.at(-1);
+    assert.equal(request.model, SCAN_MODEL);
+    assert.equal(request.output_config.format.type, "json_schema");
+    const media = request.messages[0].content[0];
+    assert.deepEqual([media.type, media.source.media_type, media.source.data], ["image", "image/jpeg", JPEG.toString("base64")]);
+    // someone else's receipt can't be read
+    assert.equal((await luis.post(`/api/receipts/${id}/scan`, {})).status, 404);
+  });
+
+  test("checkScan drops what doesn't make sense", () => {
+    const today = "2026-12-15";
+    const { fields, notes } = checkScan({ isReceipt: true, merchant: "Le Bar", date: "2027-03-01", total: "90.00", currency: "EUR", category: "snacks", nights: 3, highCostMarket: true }, today);
+    assert.deepEqual(fields, { merchant: "Le Bar" });
+    assert.match(notes.join(" "), /in the future/);
+    assert.match(notes.join(" "), /EUR/);
+    assert.deepEqual(checkScan({ isReceipt: false, merchant: "Cat" }, today), { fields: {}, notes: ["That doesn't look like a receipt."] });
+    assert.equal(checkScan({ isReceipt: true, total: "99999999", currency: "USD", category: "account-support", highCostMarket: true }, today).fields.amount, undefined);
+    assert.equal(checkScan({ isReceipt: true, category: "account-support", highCostMarket: true }, today).fields.market, "high");
   });
 
   test("budgets load from a pasted spreadsheet", async () => {

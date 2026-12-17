@@ -38,6 +38,7 @@ import { fileURLToPath } from "node:url";
 import { createApp } from "./src/app.mjs";
 import { createEmailer, parseAddresses } from "./src/email.mjs";
 import { openStore } from "./src/store/index.mjs";
+import { createScanner } from "./src/scan.mjs";
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 
@@ -105,7 +106,8 @@ if (emailsOn && !env.PUBLIC_URL) console.warn("[config] PUBLIC_URL is not set, s
 
 const store = await openStore({ databaseUrl: env.DATABASE_URL, dataDir });
 const email = createEmailer({ apiKey: env.RESEND_API_KEY, from: emailFrom, adminTo: emailTo, baseUrl: env.PUBLIC_URL || "" });
-const handler = await createApp({ store, config, notify: email, mailer: email });
+const scanner = createScanner({ apiKey: (env.ANTHROPIC_API_KEY || "").trim() });
+const handler = await createApp({ store, config, notify: email, mailer: email, scanner });
 
 const server = http.createServer(handler);
 server.listen(port, () => {
@@ -114,6 +116,7 @@ server.listen(port, () => {
   console.log(`Admin console                  ${config.adminPassword ? `http://localhost:${port}/admin` : "off"}`);
   const qb = config.quickbooks;
   console.log(`QuickBooks                     ${qb.clientId && qb.clientSecret ? `on (${qb.environment}; connect it in the admin console)` : "off (set QBO_CLIENT_ID and QBO_CLIENT_SECRET)"}`);
+  console.log(`Receipt scanning               ${scanner.enabled ? "on (Claude)" : "off (set ANTHROPIC_API_KEY)"}`);
   console.log(`Emails                         ${emailsOn ? `on (Resend, alerts to ${emailTo.length} address${emailTo.length === 1 ? "" : "es"})` : "off (set RESEND_API_KEY and EXPENSE_EMAIL_FROM)"}`);
 });
 

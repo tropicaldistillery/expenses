@@ -50,6 +50,8 @@ let editing = null; // the line being changed, or null for a new one
 let receipt = null;
 let receiptChanged = false;
 let uploading = null;
+// Fields the person has typed in or chosen, which a receipt scan leaves alone.
+const touched = new Set();
 
 /* ---------------------------------------------------------------- loading */
 
@@ -340,6 +342,8 @@ function readDetails() {
 function openForm(claim, month = null) {
   editing = claim;
   form.reset();
+  touched.clear();
+  setScanNote("");
   clearFieldErrors(form);
   setAlert(alertBox, "");
   const d = claim?.details ?? {};
@@ -426,7 +430,13 @@ $("#date").addEventListener("change", () => {
   updateChecks();
 });
 $("#d-market").addEventListener("change", updateMarketHint);
-form.addEventListener("input", updateChecks);
+form.addEventListener("input", (event) => {
+  if (event.isTrusted && event.target.name) touched.add(event.target.name);
+  updateChecks();
+});
+form.addEventListener("change", (event) => {
+  if (event.isTrusted && event.target.name) touched.add(event.target.name);
+});
 $("#amount").addEventListener("blur", () => {
   const cents = parseMoney($("#amount").value);
   if (cents !== null) $("#amount").value = (cents / 100).toFixed(2);
@@ -489,6 +499,7 @@ async function pick(file) {
     const saved = await job;
     if (uploading !== job) return;
     setReceipt({ ...saved, url, note: `${Math.max(1, Math.round(saved.size / 1024))} KB` });
+    readReceipt(saved.id);
   } catch (error) {
     if (uploading !== job) return;
     URL.revokeObjectURL(url);
@@ -511,6 +522,7 @@ for (const input of [$("#receipt-camera"), $("#receipt-file")]) {
 }
 $("#receipt-remove").addEventListener("click", () => {
   uploading = null;
+  setScanNote("");
   submitButton.disabled = false;
   setReceipt(null);
 });
@@ -526,6 +538,55 @@ drop.addEventListener("drop", (event) => {
   drop.classList.remove("dragging");
   pick(event.dataTransfer?.files?.[0]);
 });
+
+/* ---------------------------------------------------------- receipt scan */
+
+function setScanNote(text, tone = "") {
+  const box = $("#scan-note");
+  box.hidden = !text;
+  box.className = `span-6 scan-note${tone ? ` ${tone}` : ""}`;
+  box.textContent = text;
+}
+
+const FIELD_NAMES = { amount: "amount", date: "date", merchant: "where", category: "category", "details.nights": "nights", "details.market": "market" };
+
+/** Claude reads the receipt; fill in what the person hasn't entered themselves. */
+async function readReceipt(id) {
+  if (!me?.scanOn) return;
+  setScanNote("Reading the receipt…", "busy");
+  let result;
+  try {
+    result = await teamApi(`/api/receipts/${id}/scan`, { method: "POST", body: {} });
+  } catch (error) {
+    if (receipt?.id === id) setScanNote(`${error.message}`, "warn");
+    return;
+  }
+  if (receipt?.id !== id || !drawer.isOpen) return;
+  const { fields = {}, notes = [] } = result;
+  const filled = [];
+  const put = (name, input, value) => {
+    if (value === undefined || value === null || value === "" || touched.has(name)) return;
+    if (input.value === String(value)) return;
+    input.value = String(value);
+    filled.push(FIELD_NAMES[name]);
+  };
+  put("amount", $("#amount"), fields.amount);
+  put("date", $("#date"), fields.date && fields.date <= me.today ? fields.date : undefined);
+  put("merchant", $("#merchant"), fields.merchant);
+  put("category", $("#category"), fields.category);
+  showCategoryFields();
+  if ($("#category").value === "lodging") put("details.nights", $("#d-nights"), fields.nights);
+  if (fields.market) put("details.market", $("#d-market"), fields.market);
+  updateMarketHint();
+  updateSubmitLabel();
+  updateChecks();
+  const said = filled.length
+    ? `Filled in from the receipt: ${filled.join(", ")}. Check them before you add it.`
+    : notes.length
+      ? ""
+      : "Read the receipt; nothing needed filling in.";
+  setScanNote([said, ...notes].filter(Boolean).join(" "), notes.length && !filled.length ? "warn" : "");
+}
 
 /* ----------------------------------------------------------------- submit */
 

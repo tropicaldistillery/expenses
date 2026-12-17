@@ -75,6 +75,21 @@ and for getting back in.
 - **QuickBooks:** connect QuickBooks Online and choose which expense account
   each category is coded to. See below.
 
+## Receipt scanning
+
+When someone adds a receipt photo or PDF, Claude reads it and fills in the
+amount, date, where, category and, for hotels, the number of nights and the
+market. It only fills fields they haven't typed in themselves, says what it
+filled, and they check the form before adding the expense. Foreign-currency
+receipts, future dates and anything that isn't a receipt are left blank
+with a note.
+
+To turn it on, create an API key at
+[platform.claude.com](https://platform.claude.com) and set it in Render as
+`ANTHROPIC_API_KEY`. Each receipt costs about one to two cents, billed to
+that account. The receipt image goes to the Claude API to be read. Without
+the key the form works as before.
+
 ## The app on phones and computers
 
 It's one app that works on both: the same address, logins and data.

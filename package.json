@@ -13,5 +13,8 @@
   },
   "optionalDependencies": {
     "pg": "^8.23.1"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.22.0"
   }
 }

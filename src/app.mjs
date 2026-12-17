@@ -39,6 +39,7 @@ import {
 } from "./expenses.mjs";
 import { createQuickBooks } from "./quickbooks.mjs";
 import { EXTENSION, MAX_RECEIPT_BYTES, RECEIPT_ID_RE, newReceiptId, receiptType } from "./receipts.mjs";
+import { ScanError, createScanner } from "./scan.mjs";
 import {
   INVITE_GONE,
   MAX_PEOPLE,
@@ -183,7 +184,7 @@ export function safeNext(value) {
  * @param {object} [options.mailer]  for invites
  * @param {() => Date} [options.clock]
  */
-export async function createApp({ store, config, notify = () => {}, mailer = null, clock = () => new Date() }) {
+export async function createApp({ store, config, notify = () => {}, mailer = null, clock = () => new Date(), scanner = createScanner() }) {
   const initial = await store.read();
   if (!initial.reports || initial.claims.some((c) => !c.details)) await store.mutate((db) => migrate(db));
   const secret = config.sessionSecret || initial.meta.sessionSecret;
@@ -196,6 +197,7 @@ export async function createApp({ store, config, notify = () => {}, mailer = nul
   const globalThrottle = config.globalThrottle ?? createThrottle({ max: 100 });
   const emailThrottle = config.emailThrottle ?? createThrottle({ max: 10 });
   const uploadThrottle = config.uploadThrottle ?? createThrottle({ max: 60, windowMs: 60 * 60 * 1000 });
+  const scanThrottle = config.scanThrottle ?? createThrottle({ max: 40, windowMs: 60 * 60 * 1000 });
 
   const today = () => todayIn(timeZone, clock());
 
@@ -467,6 +469,22 @@ export async function createApp({ store, config, notify = () => {}, mailer = nul
     sendJson(res, 201, { ok: true, receipt: { id, type, size: bytes.length } });
   }
 
+  /** Read one of this person's own receipts with Claude, to fill in the form. */
+  async function scanReceipt({ res, user, params }) {
+    if (!scanner.enabled) throw new ValidationError("Receipt scanning is off. Fill the expense in by hand.", {}, 503);
+    const found = RECEIPT_ID_RE.test(params[0]) ? await store.getReceipt(params[0]) : null;
+    if (!found || found.ownerId !== user.personId) throw new ValidationError("That receipt could not be found.", {}, 404);
+    if (scanThrottle.blocked(user.personId)) throw new ValidationError("That's a lot of receipts to read. Fill this one in by hand.", {}, 429);
+    scanThrottle.fail(user.personId);
+    try {
+      const result = await scanner.scan({ bytes: found.bytes, type: found.type, today: today() });
+      sendJson(res, 200, { ok: true, ...result });
+    } catch (error) {
+      if (!(error instanceof ScanError)) console.error(`[scan] ${error?.status ?? ""} ${error?.name ?? "Error"}: ${error?.message ?? error}`);
+      throw new ValidationError("We couldn't read that receipt. Fill it in by hand.", {}, 502);
+    }
+  }
+
   /** A receipt id from a claim form → its details, if it's this person's own upload. */
   async function ownReceipt(receiptId, personId) {
     if (!receiptId) return null;
@@ -507,6 +525,7 @@ export async function createApp({ store, config, notify = () => {}, mailer = nul
       ok: true,
       user: { ...user, isAdmin: person.isAdmin === true },
       today: now,
+      scanOn: scanner.enabled,
       budget: budgetStatus(person.budget, mine, now),
       reports: reportsFor(db, person.id, now),
       claims: mine
@@ -638,6 +657,7 @@ export async function createApp({ store, config, notify = () => {}, mailer = nul
 
     ["POST", "/api/receipts", "team", uploadReceipt],
     ["GET", new RegExp(`^/api/receipts/${ID}$`), "public", serveReceipt],
+    ["POST", new RegExp(`^/api/receipts/${ID}/scan$`), "team", scanReceipt],
 
     ["POST", "/api/claims", "team", submitClaim],
     ["PUT", new RegExp(`^/api/claims/${ID}$`), "team", changeClaim],

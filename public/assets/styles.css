@@ -5065,3 +5065,42 @@ fieldset.detail-set > .hint {
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-control);
 }
+
+/* receipt scan result on the expense form */
+.scan-note {
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--sky-surface);
+  color: #1f5f86;
+  font-size: 14px;
+}
+
+.scan-note.busy::before {
+  content: "";
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-right: 8px;
+  vertical-align: -1px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: scan-spin 0.8s linear infinite;
+}
+
+.scan-note.warn {
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+@keyframes scan-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .scan-note.busy::before {
+    animation: none;
+  }
+}
