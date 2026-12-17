@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>My expenses · Tropical Distillery Expenses</title>
+  <link rel="icon" href="/assets/brand/td-palm.png" type="image/png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Josefin+Sans:wght@700&family=Inter:wght@400;500;600;700&display=swap">
+  <link rel="stylesheet" href="/assets/styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="site-header-inner">
+      <a class="brand" href="/expenses">
+        <img class="brand-mark" src="/assets/brand/td-palm.png" alt="" width="50" height="36">
+        <span class="brand-name">Tropical Distillery<span class="brand-sub">Team expenses</span></span>
+      </a>
+      <nav class="site-nav" aria-label="Main">
+        <a href="/expenses" aria-current="page">My expenses</a>
+        <a href="/admin">Admin</a>
+      </nav>
+      <div class="header-actions">
+        <div class="user-chip"><span class="who">Signed in as <strong data-user-name></strong></span><button type="button" class="link-button" data-change-password hidden>Change password</button><button type="button" class="link-button" data-sign-out>Sign out</button></div>
+      </div>
+    </div>
+  </header>
+
+  <main class="page" id="main">
+    <div class="page-head">
+      <div>
+        <p class="eyebrow">Team expenses</p>
+        <h1>My expenses</h1>
+        <p class="muted">Submit what you spent for work, with a photo of the receipt. You'll get an email when it's approved and when it's paid.</p>
+      </div>
+      <button type="button" class="btn" id="new-claim">New expense</button>
+    </div>
+
+    <div class="kpis kpis-4" id="summary" aria-live="polite"></div>
+
+    <div class="toolbar">
+      <div class="chips" id="filters" role="group" aria-label="Show"></div>
+    </div>
+    <div class="claim-list" id="claims">
+      <div class="card skeleton claim-skel"></div>
+      <div class="card skeleton claim-skel"></div>
+    </div>
+  </main>
+
+  <aside class="drawer" id="claim-drawer" aria-labelledby="claim-drawer-title" hidden>
+    <div class="drawer-head">
+      <h2 id="claim-drawer-title">New expense</h2>
+      <button type="button" class="btn btn-secondary btn-sm" data-close>Close</button>
+    </div>
+    <form class="drawer-body" id="claim-form" novalidate>
+      <div class="form-alert" role="alert" hidden></div>
+      <div class="form-grid">
+        <div class="field span-6">
+          <span class="label" id="receipt-label">Receipt</span>
+          <div class="receipt-drop" id="receipt-drop" aria-labelledby="receipt-label">
+            <div class="receipt-preview" id="receipt-preview" hidden></div>
+            <p class="muted" id="receipt-empty">Take a photo of the receipt, or choose a photo or PDF.</p>
+            <div class="receipt-buttons">
+              <label class="btn btn-secondary btn-sm"><input type="file" id="receipt-camera" accept="image/*" capture="environment" hidden>Take photo</label>
+              <label class="btn btn-secondary btn-sm"><input type="file" id="receipt-file" accept="image/jpeg,image/png,image/webp,image/heic,application/pdf,.pdf" hidden>Choose file</label>
+              <button type="button" class="btn btn-secondary btn-sm" id="receipt-remove" hidden>Remove</button>
+            </div>
+            <input type="hidden" name="receipt">
+          </div>
+          <p class="hint">Required for anything over $75. Photos are shrunk before they upload.</p>
+        </div>
+        <div class="field span-3">
+          <label for="amount">Amount</label>
+          <input id="amount" name="amount" type="text" inputmode="decimal" autocomplete="off" placeholder="0.00" required>
+        </div>
+        <div class="field span-3">
+          <label for="date">Date</label>
+          <input id="date" name="date" type="date" required>
+        </div>
+        <div class="field span-6">
+          <label for="merchant">Where</label>
+          <input id="merchant" name="merchant" type="text" maxlength="120" autocomplete="off" placeholder="e.g. Delta, Publix, Uber" required>
+        </div>
+        <div class="field span-6">
+          <label for="category">Category</label>
+          <select id="category" name="category" required></select>
+        </div>
+        <div class="field span-6">
+          <label for="description">What for</label>
+          <textarea id="description" name="description" rows="3" maxlength="1000" placeholder="The event, account or trip, and who was there for meals." required></textarea>
+        </div>
+        <div class="span-6 budget-warning" id="budget-warning" hidden></div>
+      </div>
+    </form>
+    <div class="drawer-foot">
+      <button type="submit" form="claim-form" class="btn btn-block" id="claim-submit">Submit for approval</button>
+    </div>
+  </aside>
+
+  <footer class="site-footer">
+    <div class="site-footer-inner">
+      <div>
+        <a class="brand" href="/expenses">
+          <img class="brand-mark" src="/assets/brand/td-palm.png" alt="" width="50" height="36">
+          <span class="brand-name">Tropical Distillery</span>
+        </a>
+      </div>
+      <p>Team expenses for Tropical Distillery staff &middot; <a href="https://tropicaldistillery.com" rel="noopener">tropicaldistillery.com</a></p>
+    </div>
+  </footer>
+
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+  <script type="module" src="/assets/expenses.js"></script>
+</body>
+</html>

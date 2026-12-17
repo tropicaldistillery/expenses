@@ -1,0 +1,343 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { after, before, describe, test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { createApp } from "../src/app.mjs";
+import { claimsToCsv, csvCell } from "../src/expenses.mjs";
+import { parseBudgetLines } from "../src/team.mjs";
+import { budgetStatus, claimFlags, parseMoney, periodRange } from "../public/assets/shared.js";
+import { openStore } from "../src/store/index.mjs";
+
+const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const ADMIN_PASSWORD = "admin-password-for-tests";
+const JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(200, 7)]);
+const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(100, 1)]);
+
+/* --------------------------------------------------------------- helpers */
+
+let server;
+let base;
+let dir;
+const sent = [];
+
+class Client {
+  cookies = new Map();
+  async request(method, url, { body, raw, type, csrf = true } = {}) {
+    const headers = { Accept: "application/json" };
+    if (csrf && method !== "GET") headers["X-Requested-With"] = "test";
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    if (raw) headers["Content-Type"] = type ?? "application/octet-stream";
+    if (this.cookies.size) headers.Cookie = [...this.cookies].map(([k, v]) => `${k}=${v}`).join("; ");
+    const response = await fetch(base + url, { method, headers, body: raw ?? (body === undefined ? undefined : JSON.stringify(body)), redirect: "manual" });
+    for (const line of response.headers.getSetCookie()) {
+      const [pair] = line.split(";");
+      const [k, v] = pair.split("=");
+      if (v) this.cookies.set(k, v);
+      else this.cookies.delete(k);
+    }
+    const text = await response.text();
+    let json = null;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      // not JSON
+    }
+    return { status: response.status, json, text, headers: response.headers };
+  }
+  get(url) {
+    return this.request("GET", url);
+  }
+  post(url, body) {
+    return this.request("POST", url, { body });
+  }
+  put(url, body) {
+    return this.request("PUT", url, { body });
+  }
+  del(url) {
+    return this.request("DELETE", url);
+  }
+}
+
+const admin = new Client();
+const jane = new Client();
+const luis = new Client();
+let janeId;
+let luisId;
+
+before(async () => {
+  dir = await mkdtemp(path.join(os.tmpdir(), "expenses-test-"));
+  const store = await openStore({ dataDir: dir });
+  const notify = (event, claim, context) => sent.push({ event, number: claim.number, flags: context?.flags ?? [] });
+  const handler = await createApp({
+    store,
+    config: { adminPassword: ADMIN_PASSWORD, publicDir: path.join(ROOT, "public"), cookieSecure: "never", failureDelayMs: 0, timeZone: "America/New_York" },
+    notify,
+    clock: () => new Date("2026-12-15T15:00:00Z"),
+  });
+  server = http.createServer(handler);
+  await new Promise((resolve) => server.listen(0, resolve));
+  base = `http://127.0.0.1:${server.address().port}`;
+});
+
+after(async () => {
+  await new Promise((resolve) => server.close(resolve));
+  await rm(dir, { recursive: true, force: true });
+});
+
+/* ----------------------------------------------------------------- units */
+
+describe("shared rules", () => {
+  test("parseMoney", () => {
+    assert.equal(parseMoney("12.5"), 1250);
+    assert.equal(parseMoney("$1,204.99"), 120499);
+    assert.equal(parseMoney("abc"), null);
+    assert.equal(parseMoney("1.234"), null);
+  });
+
+  test("periodRange", () => {
+    assert.deepEqual(periodRange("month", "2026-02-10"), { from: "2026-02-01", to: "2026-02-28" });
+    assert.deepEqual(periodRange("quarter", "2026-11-03"), { from: "2026-10-01", to: "2026-12-31" });
+    assert.deepEqual(periodRange("year", "2026-05-05"), { from: "2026-01-01", to: "2026-12-31" });
+  });
+
+  test("budgetStatus counts waiting, approved and paid claims in the period", () => {
+    const claims = [
+      { date: "2026-12-01", amountCents: 30000, status: "paid" },
+      { date: "2026-12-02", amountCents: 25000, status: "submitted" },
+      { date: "2026-12-03", amountCents: 99999, status: "declined" },
+      { date: "2026-11-30", amountCents: 99999, status: "paid" },
+    ];
+    const s = budgetStatus({ amountCents: 50000, period: "month" }, claims, "2026-12-15");
+    assert.equal(s.usedCents, 55000);
+    assert.equal(s.pendingCents, 25000);
+    assert.equal(s.leftCents, -5000);
+    assert.equal(s.over, true);
+    assert.equal(budgetStatus(null, claims, "2026-12-15"), null);
+  });
+
+  test("claimFlags", () => {
+    const claim = { id: "a", number: "EX-1", date: "2026-08-01", amountCents: 9000, merchant: "Publix", receipt: null };
+    const twin = { ...claim, id: "b", number: "EX-2", status: "submitted" };
+    const flags = claimFlags(claim, { others: [twin], today: "2026-12-15", budget: { over: true, period: "month", usedCents: 600, amountCents: 500 } });
+    assert.equal(flags.length, 4);
+    assert.match(flags.join(" | "), /No receipt on a claim over \$75\.00/);
+    assert.match(flags.join(" | "), /duplicate of EX-2/);
+    assert.match(flags.join(" | "), /over 90 days/);
+    assert.match(flags.join(" | "), /Over budget this month by \$1\.00/);
+  });
+
+  test("budget lines from a spreadsheet", () => {
+    const { rows, invalid } = parseBudgetLines(
+      'Name,Email,Budget,Period\nJane Smith, jane@td.com, "$1,200", quarterly\nluis@td.com\t500\nnobody here\nbad@, 5'
+    );
+    assert.deepEqual(rows, [
+      { email: "jane@td.com", name: "Jane Smith", amountCents: 120000, period: "quarter" },
+      { email: "luis@td.com", name: "", amountCents: 50000, period: "month" },
+    ]);
+    assert.equal(invalid.length, 2);
+  });
+
+  test("CSV defuses formulas", () => {
+    assert.equal(csvCell("=SUM(A1)"), `"'=SUM(A1)"`);
+    assert.equal(csvCell('say "hi"'), `"say ""hi"""`);
+    assert.match(claimsToCsv([]), /^"Claim","Status"/);
+  });
+});
+
+/* ------------------------------------------------------------------ flows */
+
+describe("the app", () => {
+  test("nobody can sign in before people are added", async () => {
+    const r = await jane.post("/api/session", { email: "jane@td.com", code: "whatever" });
+    assert.equal(r.status, 503);
+  });
+
+  test("admin signs in and adds people with a budget", async () => {
+    assert.equal((await admin.post("/api/admin/session", { name: "Allie", password: "wrong" })).status, 401);
+    assert.equal((await admin.post("/api/admin/session", { name: "Allie", password: ADMIN_PASSWORD })).status, 200);
+    const r = await admin.post("/api/admin/team", {
+      entries: "Jane Smith, jane@td.com\nLuis Perez <luis@td.com>\nnot an email",
+      budget: { amount: "500", period: "month" },
+      invite: true,
+    });
+    assert.equal(r.status, 200, r.text);
+    assert.equal(r.json.added.length, 2);
+    assert.equal(r.json.invalid.length, 1);
+    assert.equal(r.json.invites.length, 2);
+    janeId = r.json.added.find((p) => p.email === "jane@td.com").id;
+    luisId = r.json.added.find((p) => p.email === "luis@td.com").id;
+    const team = await admin.get("/api/admin/team");
+    assert.equal(team.json.people.find((p) => p.id === janeId).budget.amountCents, 50000);
+    assert.equal(JSON.stringify(team.json).includes("passwordHash"), false);
+    assert.equal(JSON.stringify(team.json).includes("tropical-"), false, "codes aren't in the team list");
+  });
+
+  test("an employee creates a password from the invite", async () => {
+    const r = await admin.post("/api/admin/team/invite", { ids: [janeId] });
+    const token = new URL(r.json.invites[0].link).searchParams.get("invite");
+    const look = await jane.get(`/api/invite?invite=${token}`);
+    assert.equal(look.json.email, "jane@td.com");
+    assert.equal((await jane.post("/api/invite", { token, password: "short" })).status, 400);
+    const ok = await jane.post("/api/invite", { token, password: "mango season 2026" });
+    assert.equal(ok.status, 200, ok.text);
+    assert.equal((await jane.get("/api/me")).status, 200);
+    assert.equal((await new Client().post("/api/invite", { token, password: "mango season 2027" })).status, 410, "links work once");
+    // and signs in again with it
+    const fresh = new Client();
+    assert.equal((await fresh.post("/api/session", { email: "jane@td.com", code: "wrong password" })).status, 401);
+    assert.equal((await fresh.post("/api/session", { email: "JANE@td.com", code: "mango season 2026" })).status, 200);
+  });
+
+  test("an employee can sign in with a personal code", async () => {
+    const { json } = await admin.get(`/api/admin/team/${luisId}/code`);
+    assert.match(json.code, /^tropical-luis-\d{4}$/);
+    const r = await luis.post("/api/session", { email: "luis@td.com", code: json.code.toUpperCase().replace(/-/g, " ") });
+    assert.equal(r.status, 200, r.text);
+  });
+
+  test("mutations need the X-Requested-With header", async () => {
+    const r = await jane.request("POST", "/api/claims", { body: {}, csrf: false });
+    assert.equal(r.status, 403);
+  });
+
+  let receiptId;
+  let claimId;
+
+  test("receipts are checked by content and kept private", async () => {
+    const bad = await jane.request("POST", "/api/receipts", { raw: Buffer.from("<html><script>alert(1)</script></html>"), type: "image/jpeg" });
+    assert.equal(bad.status, 415);
+    const heic = await jane.request("POST", "/api/receipts", { raw: Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from("ftypheic"), Buffer.alloc(20)]) });
+    assert.match(heic.json.error, /HEIC/);
+    const up = await jane.request("POST", "/api/receipts", { raw: JPEG, type: "image/jpeg" });
+    assert.equal(up.status, 201, up.text);
+    receiptId = up.json.receipt.id;
+    const mine = await jane.get(`/api/receipts/${receiptId}`);
+    assert.equal(mine.status, 200);
+    assert.equal(mine.headers.get("content-type"), "image/jpeg");
+    assert.equal((await luis.get(`/api/receipts/${receiptId}`)).status, 404, "not someone else's");
+    assert.equal((await new Client().get(`/api/receipts/${receiptId}`)).status, 401);
+    assert.equal((await admin.get(`/api/receipts/${receiptId}`)).status, 200, "admins see every receipt");
+  });
+
+  test("an employee submits a claim and sees their budget", async () => {
+    const missing = await jane.post("/api/claims", { date: "2026-12-20", amount: "abc" });
+    assert.equal(missing.status, 400);
+    assert.ok(missing.json.fieldErrors.date && missing.json.fieldErrors.amount && missing.json.fieldErrors.merchant);
+    // someone else's receipt can't be attached
+    assert.equal((await luis.post("/api/claims", { date: "2026-12-10", amount: "10", merchant: "X", category: "meals", description: "x", receiptId })).status, 400);
+
+    const r = await jane.post("/api/claims", { date: "2026-12-10", amount: "$420.00", merchant: "Delta", category: "travel", description: "Flight to Tampa for the Bern's tasting", receiptId });
+    assert.equal(r.status, 201, r.text);
+    assert.equal(r.json.claim.number, "EX-1001");
+    assert.equal(r.json.budget.leftCents, 8000);
+    claimId = r.json.claim.id;
+
+    const second = await jane.post("/api/claims", { date: "2026-12-11", amount: "120", merchant: "Publix", category: "event-supplies", description: "Ice and cups for the tasting" });
+    assert.equal(second.status, 201);
+    const last = sent.at(-1);
+    assert.equal(last.event, "claim.submitted");
+    assert.ok(last.flags.some((f) => /No receipt on a claim over/.test(f)));
+    assert.ok(last.flags.some((f) => /Over budget this month by \$40\.00/.test(f)));
+
+    const me = await jane.get("/api/me");
+    assert.equal(me.json.claims.length, 2);
+    assert.equal(me.json.budget.over, true);
+    assert.equal((await luis.get("/api/me")).json.claims.length, 0, "each person sees only their own");
+  });
+
+  test("employees can't touch each other's claims", async () => {
+    assert.equal((await luis.put(`/api/claims/${claimId}`, { date: "2026-12-10", amount: "1", merchant: "x", category: "meals", description: "x" })).status, 404);
+    assert.equal((await luis.del(`/api/claims/${claimId}`)).status, 404);
+    assert.equal((await jane.get("/api/admin/claims")).status, 401, "employees aren't admins");
+  });
+
+  test("admin declines, employee fixes and resubmits, admin approves and pays", async () => {
+    const list = await admin.get("/api/admin/claims?status=submitted");
+    assert.equal(list.json.claims.length, 2);
+    const flagged = list.json.claims.find((c) => c.number === "EX-1002");
+    assert.ok(flagged.flags.length >= 2);
+
+    assert.equal((await admin.post("/api/admin/claims/decide", { ids: [claimId], status: "declined" })).status, 400, "declining needs a reason");
+    const declined = await admin.post("/api/admin/claims/decide", { ids: [claimId], status: "declined", note: "Add the boarding pass" });
+    assert.equal(declined.status, 200);
+    assert.equal(sent.at(-1).event, "claim.declined");
+
+    const up = await jane.request("POST", "/api/receipts", { raw: PNG, type: "image/png" });
+    const fixed = await jane.put(`/api/claims/${claimId}`, { date: "2026-12-10", amount: "420", merchant: "Delta", category: "travel", description: "Flight to Tampa, with boarding pass", receiptId: up.json.receipt.id });
+    assert.equal(fixed.status, 200, fixed.text);
+    assert.equal(fixed.json.claim.status, "submitted");
+    assert.equal(sent.at(-1).event, "claim.resubmitted");
+    assert.equal((await jane.get(`/api/receipts/${receiptId}`)).status, 404, "the replaced receipt is deleted");
+
+    const approve = await admin.post("/api/admin/claims/decide", { ids: [claimId], status: "approved" });
+    assert.equal(approve.json.changed, 1);
+    assert.equal((await jane.put(`/api/claims/${claimId}`, { date: "2026-12-10", amount: "1", merchant: "x", category: "meals", description: "x" })).status, 409, "approved claims are locked");
+
+    const all = (await admin.get("/api/admin/claims")).json.claims;
+    const other = all.find((c) => c.number === "EX-1002");
+    assert.equal((await admin.post("/api/admin/claims/pay", { ids: [claimId, other.id], reference: "Payroll 12/31" })).status, 409, "only approved claims can be paid");
+    const paid = await admin.post("/api/admin/claims/pay", { ids: [claimId], reference: "Payroll 12/31" });
+    assert.equal(paid.json.totalCents, 42000);
+    assert.equal(sent.at(-1).event, "claim.paid");
+    const mine = (await jane.get("/api/me")).json.claims.find((c) => c.id === claimId);
+    assert.equal(mine.status, "paid");
+    assert.equal(mine.payment.reference, "Payroll 12/31");
+
+    const reopen = await admin.post("/api/admin/claims/decide", { ids: [claimId], status: "submitted" });
+    assert.equal(reopen.status, 409, "a paid claim goes back to approved first");
+  });
+
+  test("spending report and CSV", async () => {
+    const r = await admin.get("/api/admin/spending?from=2026-12-01&to=2026-12-31");
+    const row = r.json.people.find((p) => p.personId === janeId);
+    assert.equal(row.totalCents, 54000);
+    assert.equal(row.byStatus.paid, 42000);
+    assert.equal(row.byStatus.submitted, 12000);
+    assert.equal(row.budget.over, true);
+    assert.equal(r.json.byCategory.travel, 42000);
+    const csv = await admin.get("/api/admin/claims.csv");
+    assert.match(csv.headers.get("content-type"), /text\/csv/);
+    assert.match(csv.text, /"EX-1001","Paid","Jane Smith","jane@td.com","2026-12-10","Delta"/);
+  });
+
+  test("budgets load from a pasted spreadsheet", async () => {
+    const r = await admin.post("/api/admin/budgets", {
+      text: "email\tbudget\tperiod\njane@td.com\t$2,000\tquarterly\nnew.person@td.com\t300\nghost@td.com\t100",
+      period: "month",
+      addMissing: false,
+    });
+    assert.equal(r.status, 200, r.text);
+    assert.equal(r.json.updated.length, 1);
+    assert.deepEqual(r.json.unknown, ["new.person@td.com", "ghost@td.com"]);
+    const me = await jane.get("/api/me");
+    assert.equal(me.json.budget.period, "quarter");
+    assert.equal(me.json.budget.amountCents, 200000);
+
+    const add = await admin.post("/api/admin/budgets", { text: "new.person@td.com, 300", addMissing: true });
+    assert.equal(add.json.added.length, 1);
+    assert.equal(add.json.added[0].budget.amountCents, 30000);
+  });
+
+  test("an employee withdraws a waiting claim; removing someone signs them out", async () => {
+    const claims = (await jane.get("/api/me")).json.claims;
+    const waiting = claims.find((c) => c.status === "submitted");
+    assert.equal((await jane.del(`/api/claims/${waiting.id}`)).status, 200);
+    assert.equal((await jane.get("/api/me")).json.claims.length, 1);
+
+    assert.equal((await admin.del(`/api/admin/team/${luisId}`)).status, 200);
+    assert.equal((await luis.get("/api/me")).status, 401);
+  });
+
+  test("pages: employees are sent to sign in, admin page is open", async () => {
+    const r = await new Client().get("/expenses");
+    assert.equal(r.status, 302);
+    assert.equal(r.headers.get("location"), "/?next=%2Fexpenses");
+    assert.equal((await new Client().get("/admin")).status, 200);
+    assert.equal((await jane.get("/")).status, 302);
+    assert.equal((await new Client().get("/assets/../server.mjs")).status, 404);
+  });
+});

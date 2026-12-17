@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Admin · Tropical Distillery Expenses</title>
+  <link rel="icon" href="/assets/brand/td-palm.png" type="image/png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Josefin+Sans:wght@700&family=Inter:wght@400;500;600;700&display=swap">
+  <link rel="stylesheet" href="/assets/styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="site-header-inner">
+      <a class="brand" href="/admin">
+        <img class="brand-mark" src="/assets/brand/td-palm.png" alt="" width="50" height="36">
+        <span class="brand-name">Tropical Distillery<span class="brand-sub">Expenses admin</span></span>
+      </a>
+      <span class="admin-badge">Admin</span>
+      <nav class="site-nav" aria-label="Main">
+        <a href="/expenses">My expenses</a>
+      </nav>
+      <div class="header-actions">
+        <div class="user-chip" id="admin-chip" hidden><span class="who">Signed in as <strong data-admin-name></strong></span><button type="button" class="link-button" data-admin-sign-out>Sign out</button></div>
+      </div>
+    </div>
+  </header>
+
+  <main id="main" class="page">
+    <section id="admin-signin" hidden>
+      <form class="card signin-card center-card" id="admin-signin-form" novalidate>
+        <div>
+          <p class="eyebrow">Expenses admin</p>
+          <h2>Sign in to the admin console</h2>
+        </div>
+        <p class="muted">Approve and pay expense claims, see spending by person, and manage the team and budgets.</p>
+        <div class="form-alert" role="alert" hidden></div>
+        <div class="field">
+          <label for="admin-name">Your name</label>
+          <input id="admin-name" name="name" type="text" autocomplete="name" maxlength="80">
+          <p class="hint">Shown on each claim you approve, decline or pay.</p>
+        </div>
+        <div class="field">
+          <label for="admin-password">Admin password</label>
+          <input id="admin-password" name="password" type="password" autocomplete="current-password" required>
+        </div>
+        <button class="btn btn-block" type="submit">Sign in</button>
+      </form>
+    </section>
+
+    <section id="admin-app" hidden>
+      <div class="page-head">
+        <div>
+          <p class="eyebrow">Expenses admin</p>
+          <h1>Approvals &amp; spending</h1>
+        </div>
+        <button type="button" class="btn btn-secondary" id="refresh">Refresh</button>
+      </div>
+
+      <div class="kpis kpis-4" id="kpis"></div>
+
+      <div class="tabs" role="tablist" aria-label="Admin sections">
+        <button type="button" class="tab" role="tab" id="tab-review" aria-controls="panel-review" data-tab="review">To approve</button>
+        <button type="button" class="tab" role="tab" id="tab-pay" aria-controls="panel-pay" data-tab="pay">To pay</button>
+        <button type="button" class="tab" role="tab" id="tab-spending" aria-controls="panel-spending" data-tab="spending">Spending</button>
+        <button type="button" class="tab" role="tab" id="tab-all" aria-controls="panel-all" data-tab="all">All claims</button>
+        <button type="button" class="tab" role="tab" id="tab-team" aria-controls="panel-team" data-tab="team">Team &amp; budgets</button>
+      </div>
+
+      <section role="tabpanel" id="panel-review" aria-labelledby="tab-review" hidden></section>
+      <section role="tabpanel" id="panel-pay" aria-labelledby="tab-pay" hidden></section>
+      <section role="tabpanel" id="panel-spending" aria-labelledby="tab-spending" hidden></section>
+      <section role="tabpanel" id="panel-all" aria-labelledby="tab-all" hidden></section>
+      <section role="tabpanel" id="panel-team" aria-labelledby="tab-team" hidden></section>
+    </section>
+  </main>
+
+  <aside class="drawer wide" id="claim-drawer" aria-labelledby="detail-title" hidden>
+    <div class="drawer-head">
+      <h2 id="detail-title">Claim</h2>
+      <button type="button" class="btn btn-secondary btn-sm" data-close>Close</button>
+    </div>
+    <div class="drawer-body" id="detail-body"></div>
+    <div class="drawer-foot" id="detail-foot"></div>
+  </aside>
+
+  <footer class="site-footer">
+    <div class="site-footer-inner">
+      <div>
+        <a class="brand" href="/admin">
+          <img class="brand-mark" src="/assets/brand/td-palm.png" alt="" width="50" height="36">
+          <span class="brand-name">Tropical Distillery</span>
+        </a>
+      </div>
+      <p>Team expenses for Tropical Distillery staff &middot; <a href="https://tropicaldistillery.com" rel="noopener">tropicaldistillery.com</a></p>
+    </div>
+  </footer>
+
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+  <script type="module" src="/assets/admin.js"></script>
+</body>
+</html>

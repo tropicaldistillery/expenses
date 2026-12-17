@@ -1,0 +1,4 @@
+# Claims, receipts and team details live here. Never commit them.
+data/
+node_modules/
+.env
