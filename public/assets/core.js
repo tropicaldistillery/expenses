@@ -380,3 +380,93 @@ export function plural(n, one, many = `${one}s`) {
   return `${n} ${n === 1 ? one : many}`;
 }
 
+
+/* -------------------------------------------------------------- the app */
+
+// The site installs as an app on phones and computers. The service worker
+// only shows an offline page when there's no connection; see /sw.js.
+if ("serviceWorker" in navigator && window.isSecureContext) {
+  window.addEventListener("load", () => navigator.serviceWorker.register("/sw.js").catch(() => {}));
+}
+
+const INSTALL_TIP_KEY = "tdexp:install-tip";
+const standalone = () => window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
+if (standalone()) document.documentElement.classList.add("is-app");
+
+let installPrompt = null;
+window.addEventListener("beforeinstallprompt", (event) => {
+  // Chrome, Edge and Android: show our own button instead of the mini bar.
+  event.preventDefault();
+  installPrompt = event;
+  showInstallButton();
+});
+window.addEventListener("appinstalled", () => {
+  installPrompt = null;
+  for (const node of document.querySelectorAll("[data-install]")) node.hidden = true;
+  toast("Installed. Open Expenses from your home screen or apps.");
+});
+
+function showInstallButton() {
+  const slot = document.querySelector(".header-actions");
+  if (!slot || document.querySelector("[data-install]")) return;
+  const button = el("button", {
+    type: "button",
+    class: "btn btn-secondary btn-sm install-button",
+    dataset: { install: "" },
+    text: "Install app",
+    onclick: async () => {
+      if (!installPrompt) return;
+      installPrompt.prompt();
+      const { outcome } = await installPrompt.userChoice;
+      if (outcome === "accepted") button.hidden = true;
+      installPrompt = null;
+    },
+  });
+  slot.prepend(button);
+}
+
+// iPhone and iPad Safari have no install prompt to trigger, so once, explain
+// how to add it to the home screen.
+function maybeShowIosTip() {
+  const ua = navigator.userAgent;
+  const ios = /iPhone|iPad|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const safari = /Safari/.test(ua) && !/CriOS|FxiOS|EdgiOS/.test(ua);
+  if (!ios || !safari || standalone()) return;
+  try {
+    if (localStorage.getItem(INSTALL_TIP_KEY)) return;
+  } catch {
+    return;
+  }
+  const main = document.querySelector("main");
+  if (!main) return;
+  const tip = el(
+    "aside",
+    { class: "install-tip", "aria-label": "Add to Home Screen" },
+    el("img", { src: "/assets/app/icon-192.png", alt: "", width: "44", height: "44" }),
+    el(
+      "p",
+      {},
+      el("strong", { text: "Get the app. " }),
+      "Tap the Share button ",
+      el("span", { class: "share-glyph", "aria-hidden": "true", text: "⬆︎" }),
+      " then ",
+      el("strong", { text: "Add to Home Screen" }),
+      "."
+    ),
+    el("button", {
+      type: "button",
+      class: "link-button",
+      text: "Not now",
+      onclick: () => {
+        tip.hidden = true;
+        try {
+          localStorage.setItem(INSTALL_TIP_KEY, "1");
+        } catch {
+          // private browsing: it just shows again next time
+        }
+      },
+    })
+  );
+  main.prepend(tip);
+}
+window.addEventListener("load", maybeShowIosTip);

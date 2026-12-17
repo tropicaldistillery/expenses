@@ -219,6 +219,7 @@ function openForm(claim) {
 }
 
 $("#new-claim").addEventListener("click", () => openForm(null));
+$("#new-claim-fab").addEventListener("click", () => openForm(null));
 
 /** Budget left in the period of this claim's date, if it's the current one. */
 function updateBudgetWarning() {
@@ -410,6 +411,11 @@ async function init() {
     const { user } = await teamApi("/api/session");
     wireHeader(user);
     await load();
+    // The app's "New expense" shortcut opens straight into the form.
+    if (new URLSearchParams(location.search).has("new")) {
+      history.replaceState(null, "", "/expenses");
+      openForm(null);
+    }
   } catch (error) {
     if (error.status !== 401) clear($("#claims"), el("div", { class: "card empty" }, el("h2", { text: "We couldn't load your expenses" }), el("p", { class: "muted", text: error.message })));
   }

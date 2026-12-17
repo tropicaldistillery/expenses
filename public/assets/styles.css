@@ -4688,3 +4688,117 @@ iframe.receipt-view {
 .claim-skel {
   height: 96px;
 }
+
+/* ----------------------------------------------------------------- the app */
+/* Installed on a phone or computer, the page runs edge to edge: keep content
+   clear of the notch, the rounded corners and the home bar. */
+
+.site-header-inner {
+  padding-left: max(24px, env(safe-area-inset-left));
+  padding-right: max(24px, env(safe-area-inset-right));
+}
+.site-header {
+  padding-top: env(safe-area-inset-top);
+}
+.page {
+  padding-left: max(24px, env(safe-area-inset-left));
+  padding-right: max(24px, env(safe-area-inset-right));
+  padding-bottom: calc(88px + env(safe-area-inset-bottom));
+}
+.toasts {
+  bottom: calc(24px + env(safe-area-inset-bottom));
+}
+
+/* Taps shouldn't flash grey or select text like a web page. */
+.is-app body {
+  -webkit-tap-highlight-color: transparent;
+}
+.is-app .site-footer {
+  display: none;
+}
+
+.install-button {
+  white-space: nowrap;
+}
+
+.install-tip {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 0 24px;
+  padding: 12px 16px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: 0 6px 20px rgba(20, 32, 58, 0.08);
+}
+.install-tip[hidden] {
+  display: none;
+}
+.install-tip img {
+  border-radius: 10px;
+  flex-shrink: 0;
+}
+.install-tip p {
+  margin: 0;
+  flex: 1;
+  font-size: 0.94rem;
+}
+.share-glyph {
+  display: inline-block;
+  padding: 0 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  font-size: 0.8em;
+  line-height: 1.3;
+}
+
+/* New expense, always in reach of a thumb on a phone. */
+.fab {
+  display: none;
+}
+@media (max-width: 680px) {
+  .fab {
+    display: grid;
+    place-items: center;
+    position: fixed;
+    right: max(20px, env(safe-area-inset-right));
+    bottom: calc(20px + env(safe-area-inset-bottom));
+    z-index: 40;
+    width: 60px;
+    height: 60px;
+    border: 0;
+    border-radius: 50%;
+    background: var(--action);
+    color: #fff;
+    font-size: 2rem;
+    font-weight: 500;
+    line-height: 1;
+    box-shadow: 0 10px 24px rgba(207, 53, 121, 0.35), 0 2px 6px rgba(20, 32, 58, 0.2);
+    cursor: pointer;
+  }
+  .fab:hover,
+  .fab:focus-visible {
+    background: var(--action-hover);
+  }
+  .fab span {
+    margin-top: -3px;
+  }
+  /* Room so the last claim isn't hidden behind it. */
+  .page {
+    padding-bottom: calc(110px + env(safe-area-inset-bottom));
+  }
+  .toasts {
+    bottom: calc(92px + env(safe-area-inset-bottom));
+  }
+}
+
+.offline-page {
+  max-width: 520px;
+  text-align: center;
+  padding-top: calc(96px + env(safe-area-inset-top));
+}
+.offline-page img {
+  border-radius: 22px;
+  margin-bottom: 16px;
+}

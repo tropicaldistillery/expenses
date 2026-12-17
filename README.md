@@ -39,6 +39,25 @@ one Postgres database on Render.
 - **QuickBooks:** connect QuickBooks Online and choose which expense account
   each category is coded to. See below.
 
+## The app on phones and computers
+
+It's one app that works on both: the same address, logins and data.
+Installed, it gets its own icon and opens in its own window without the
+browser's address bar. No app store is involved.
+
+- **iPhone / iPad:** open it in Safari, tap **Share**, then **Add to Home
+  Screen**. A tip on the page shows this the first time.
+- **Android:** open it in Chrome and tap **Install app** at the top of the
+  page (or **Install** in Chrome's menu).
+- **Mac / Windows:** open it in Chrome or Edge and click **Install app** at
+  the top of the page, or the install icon in the address bar. It then
+  opens from the Dock, Start menu or Launchpad. On a Mac in Safari, choose
+  **File → Add to Dock**.
+
+Long-pressing the icon (or right-clicking it on a computer) offers **New
+expense** and **Approvals** shortcuts. With no connection it shows an
+offline page; it never shows old claims or budgets.
+
 ## QuickBooks
 
 Once it's connected, approved claims go to QuickBooks Online by themselves:

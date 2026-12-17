@@ -86,6 +86,7 @@ const MIME = {
   ".css": "text/css; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
   ".json": "application/json; charset=utf-8",
+  ".webmanifest": "application/manifest+json; charset=utf-8",
   ".svg": "image/svg+xml",
   ".png": "image/png",
   ".jpg": "image/jpeg",
@@ -870,6 +871,10 @@ export async function createApp({ store, config, notify = () => {}, mailer = nul
         return send(res, 405, "Method not allowed", { Allow: "GET, HEAD", "Content-Type": "text/plain; charset=utf-8" });
       }
       if (Object.hasOwn(PAGES, url.pathname)) return await servePage(req, res, url);
+      // The service worker lives at the root so it can look after every page.
+      if (url.pathname === "/sw.js") return serveFile(req, res, path.join(publicDir, "assets", "app", "sw.js"));
+      if (url.pathname === "/manifest.webmanifest") return serveFile(req, res, path.join(publicDir, "assets", "app", "manifest.webmanifest"));
+      if (url.pathname === "/favicon.ico") return serveFile(req, res, path.join(publicDir, "assets", "app", "favicon-32.png"));
       if (url.pathname.startsWith("/assets/")) {
         const asset = resolveAsset(url.pathname);
         if (asset) return serveFile(req, res, asset);
