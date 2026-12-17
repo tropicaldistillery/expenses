@@ -62,7 +62,14 @@ async function load() {
   render();
 }
 
+/** The first day expenses can be dated, e.g. "2027-01-01", or "" for any day. */
+const startDate = () => (me?.reportsStart ? `${me.reportsStart}-01` : "");
+
+/** Reports haven't started yet: nothing can be added until the first month begins. */
+const beforeStart = () => Boolean(startDate()) && me.today < startDate();
+
 function render() {
+  for (const button of [$("#new-claim"), $("#new-claim-fab")]) button.hidden = beforeStart();
   renderSummary();
   renderReports();
 }
@@ -151,6 +158,9 @@ function renderSummary() {
 function reportState(report) {
   const due = formatCalendarDate(report.due);
   const lastDay = formatCalendarDate(report.lastDay);
+  if (report.upcoming && !report.lineCount) {
+    return { tone: "open", label: "Starts soon", text: `Opens ${formatCalendarDate(`${report.month}-01`)}. Due ${due}.` };
+  }
   if (report.state === "locked") {
     return report.draftCount
       ? { tone: "error", label: "Closed", text: `Closed on ${lastDay}, 30 days after it was due. Ask an admin to reopen it so you can send it.` }
@@ -233,6 +243,21 @@ function claimRow(claim, report) {
 
 function renderReports() {
   const list = $("#claims");
+  if (beforeStart() && !me.claims.length) {
+    const first = me.reports.find((r) => r.month === me.reportsStart);
+    return clear(
+      list,
+      el(
+        "div",
+        { class: "card empty" },
+        el("h2", { text: `Expense reports start with ${first?.label ?? "next month"}` }),
+        el("p", {
+          class: "muted",
+          text: `From ${formatCalendarDate(startDate())}, add each expense as you go with a photo of the receipt. Your ${first?.label ?? "first"} report is due ${first ? formatCalendarDate(first.due) : "on the 5th of the next month"}.`,
+        })
+      )
+    );
+  }
   if (!me.claims.length) {
     const current = me.reports.find((r) => r.month === monthOf(me.today));
     return clear(
@@ -395,6 +420,7 @@ function openForm(claim, month = null) {
   clear($("#d-objective"), options(OBJECTIVES, { placeholder: "Choose…", selected: d.objective }));
   clear($("#d-approved"), options(APPROVERS.map((name) => [name, name]), { placeholder: "No written approval", selected: d.approvedBy }));
   $("#date").max = me.today;
+  $("#date").min = startDate();
   // "Add one" on an older report starts on that month's last day
   const monthEnd = month && month < monthOf(me.today) ? new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0)).toISOString().slice(0, 10) : null;
   $("#date").value = claim?.date ?? monthEnd ?? me.today;

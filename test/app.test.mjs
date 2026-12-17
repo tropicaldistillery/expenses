@@ -557,3 +557,65 @@ describe("the app", () => {
     assert.equal((await new Client().get("/assets/../server.mjs")).status, 404);
   });
 });
+
+describe("first report month", () => {
+  let startServer;
+  let startDir;
+  let now = "2026-12-15T15:00:00Z";
+  const owner = new Client();
+  const mia = new Client();
+  const call = async (client, method, url, body) => {
+    const saved = base;
+    base = `http://127.0.0.1:${startServer.address().port}`;
+    try {
+      return await client.request(method, url, { body });
+    } finally {
+      base = saved;
+    }
+  };
+  const taxi = (date) => ({ date, amount: "18.00", merchant: "Airport taxi", category: "ground-transportation", description: "Airport to the Tampa market visit", details: {} });
+
+  before(async () => {
+    startDir = await mkdtemp(path.join(os.tmpdir(), "expenses-start-"));
+    const handler = await createApp({
+      store: await openStore({ dataDir: startDir }),
+      config: { adminPassword: ADMIN_PASSWORD, publicDir: path.join(ROOT, "public"), cookieSecure: "never", failureDelayMs: 0, timeZone: "America/New_York", firstReportMonth: "2027-01" },
+      clock: () => new Date(now),
+      scanner: createScanner({ client: fakeClaude }),
+    });
+    startServer = http.createServer(handler);
+    await new Promise((resolve) => startServer.listen(0, resolve));
+  });
+
+  after(async () => {
+    await new Promise((resolve) => startServer.close(resolve));
+    await rm(startDir, { recursive: true, force: true });
+  });
+
+  test("nothing before January 2027 goes on a report, and earlier months don't show", async () => {
+    assert.equal((await call(owner, "POST", "/api/admin/session", { name: "Allie", password: ADMIN_PASSWORD })).status, 200);
+    const added = await call(owner, "POST", "/api/admin/team", { entries: "Mia Lopez, mia@td.com", invite: false });
+    assert.equal(added.status, 200, added.text);
+    assert.equal((await call(mia, "POST", "/api/session", { email: "mia@td.com", code: added.json.added[0].code })).status, 200);
+
+    // Before the start: only January shows, as upcoming, and December can't be added to.
+    let me = await call(mia, "GET", "/api/me");
+    assert.equal(me.json.reportsStart, "2027-01");
+    assert.deepEqual(me.json.reports.map((r) => [r.month, r.upcoming]), [["2027-01", true]]);
+    const early = await call(mia, "POST", "/api/claims", taxi("2026-12-10"));
+    assert.equal(early.status, 400, early.text);
+    assert.match(early.text, /start with January 2027/);
+
+    // In January: January's report is open and December stays out of view.
+    now = "2027-01-20T15:00:00Z";
+    const made = await call(mia, "POST", "/api/claims", taxi("2027-01-12"));
+    assert.equal(made.status, 201, made.text);
+    me = await call(mia, "GET", "/api/me");
+    assert.deepEqual(me.json.reports.map((r) => [r.month, r.upcoming, r.draftCount]), [["2027-01", false, 1]]);
+
+    // A January line can't be moved back into December.
+    const moved = await call(mia, "PUT", `/api/claims/${made.json.claim.id}`, taxi("2026-12-30"));
+    assert.equal(moved.status, 400, moved.text);
+    assert.equal((await call(mia, "POST", "/api/reports/2027-01/submit", {})).status, 200);
+  });
+});

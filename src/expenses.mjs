@@ -148,6 +148,16 @@ export function reportOf(db, personId, month) {
   return db.reports?.[reportKey(personId, month)] ?? null;
 }
 
+/** Reports start with `start` ("2027-01"): nothing dated before it goes on one. */
+function assertAfterStart(date, start) {
+  if (!start || !date || monthOf(date) >= start) return;
+  const first = `${monthLabel(start).split(" ")[0]} 1, ${start.slice(0, 4)}`;
+  throw new ValidationError(
+    `Expense reports start with ${monthLabel(start)}. Add expenses dated ${first} or later.`,
+    { date: `Expense reports start with ${monthLabel(start)}. Use a date from ${first}.` }
+  );
+}
+
 /** A month's report must be open, late but accepted, or reopened, to add to or send. */
 function assertReportOpen(db, personId, month, today) {
   const window = reportWindow(month, today, reportOf(db, personId, month));
@@ -273,7 +283,8 @@ export function brandReport(db, today, { states = null } = {}) {
  * A new expense line on its month's report, as a draft until the report is
  * sent. Numbered EX-1001 onward. `receipt` is the checked upload, or null.
  */
-export function createClaim(db, person, input, { at, today, prefix = "EX", receipt = null }) {
+export function createClaim(db, person, input, { at, today, prefix = "EX", receipt = null, start = null }) {
+  assertAfterStart(input.date, start);
   assertReportOpen(db, person.id, monthOf(input.date), today ?? at.slice(0, 10));
   assertBrandState(db, person, input);
   db.meta.nextClaimNumber ??= 1001;
@@ -305,7 +316,7 @@ export function createClaim(db, person, input, { at, today, prefix = "EX", recei
  * Change one's own waiting or declined claim. Returns { claim, resubmitted,
  * oldReceiptId } (the receipt replaced, if any, for deleting).
  */
-export function editOwnClaim(db, person, id, input, { at, today, receipt }) {
+export function editOwnClaim(db, person, id, input, { at, today, receipt, start = null }) {
   const claim = ownClaim(db, person, id);
   if (!EDITABLE.includes(claim.status)) {
     throw new ValidationError(`This expense is ${labelFor(STATUSES, claim.status).toLowerCase()}, so it can't be changed. Ask an admin.`, {}, 409);
@@ -315,6 +326,8 @@ export function editOwnClaim(db, person, id, input, { at, today, receipt }) {
     assertReportOpen(db, person.id, monthOf(claim.date), day);
     if (monthOf(input.date) !== monthOf(claim.date)) assertReportOpen(db, person.id, monthOf(input.date), day);
   }
+  // An older line can be fixed where it is, but can't be moved to a month before the start.
+  if (monthOf(input.date) !== monthOf(claim.date)) assertAfterStart(input.date, start);
   // A brand line already in a state can stay there, even if that state is no longer theirs.
   if (!(isBrandClaim(claim) && isBrandClaim(input) && claim.details?.state === input.details?.state)) assertBrandState(db, person, input);
   const oldReceiptId = receipt !== undefined && claim.receipt?.id !== receipt?.id ? claim.receipt?.id ?? null : null;
@@ -413,14 +426,15 @@ export function reopenReport(db, personId, month, { by, at }) {
 }
 
 /** One person's reports, newest month first, each with where it stands. */
-export function reportsFor(db, personId, today) {
+export function reportsFor(db, personId, today, { start = null } = {}) {
   const mine = db.claims.filter((c) => c.personId === personId);
   const months = new Set(mine.map((c) => monthOf(c.date)));
-  months.add(monthOf(today));
+  const thisMonth = monthOf(today);
+  months.add(start && start > thisMonth ? start : thisMonth);
   // last month's report stays in view until it's sent
-  const [y, m] = today.split("-").map(Number);
-  months.add(m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, "0")}`);
+  months.add(previousMonth(thisMonth));
   return [...months]
+    .filter((month) => !start || month >= start || mine.some((c) => monthOf(c.date) === month))
     .sort()
     .reverse()
     .map((month) => {
@@ -431,6 +445,7 @@ export function reportsFor(db, personId, today) {
       return {
         month,
         label: monthLabel(month),
+        upcoming: month > thisMonth,
         ...reportDeadlines(month),
         state: window.state,
         reopened: window.reopened ?? false,

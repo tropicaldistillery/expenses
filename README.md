@@ -20,6 +20,12 @@ one Postgres database on Render.
   (December's on January 5). Late reports can still be sent for 30 days
   (until February 4). After that the month closes: nothing can be added to
   it or sent until an admin reopens it. Once sent, it closes again.
+- **Starts with January 2027.** The first report is January 2027's (due
+  February 5). Until January 1 the page says so and has no Add expense
+  button, and nothing dated before January 1, 2027 can be added. Earlier
+  months don't show unless someone already has expenses in them.
+  `FIRST_REPORT_MONTH` changes the start (e.g. `2027-02`); set it empty to
+  allow any month.
 - **The policy's six categories:** Airfare, Lodging, Travel Meals, Ground
   Transportation, Account Support and Other Travel. The form asks for what
   each needs: the market (standard or high-cost) for lodging, meals and

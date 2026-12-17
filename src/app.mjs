@@ -531,7 +531,8 @@ export async function createApp({ store, config, notify = () => {}, mailer = nul
       scanOn: scanner.enabled,
       budget: budgetStatus(person.budget, mine, now),
       brand: brandReport(db, now, { states: brandStatesFor(db, person) }),
-      reports: reportsFor(db, person.id, now),
+      reportsStart: config.firstReportMonth ?? null,
+      reports: reportsFor(db, person.id, now, { start: config.firstReportMonth }),
       claims: mine
         .slice()
         .reverse()
@@ -549,7 +550,7 @@ export async function createApp({ store, config, notify = () => {}, mailer = nul
     const receipt = await ownReceipt(input.receiptId, person.id);
     const at = clock().toISOString();
     const { claim, flags } = await store.mutate((db) => {
-      const created = createClaim(db, person, input, { at, today: today(), prefix: claimPrefix, receipt });
+      const created = createClaim(db, person, input, { at, today: today(), prefix: claimPrefix, receipt, start: config.firstReportMonth });
       return { claim: created, flags: flagsFor(created, db) };
     });
     const db = await store.read();
@@ -565,7 +566,7 @@ export async function createApp({ store, config, notify = () => {}, mailer = nul
     const receipt = "receiptId" in body ? await ownReceipt(input.receiptId, person.id) : undefined;
     const at = clock().toISOString();
     const { claim, resubmitted, oldReceiptId, flags } = await store.mutate((db) => {
-      const result = editOwnClaim(db, person, params[0], input, { at, today: today(), receipt });
+      const result = editOwnClaim(db, person, params[0], input, { at, today: today(), receipt, start: config.firstReportMonth });
       return { ...result, flags: flagsFor(result.claim, db) };
     });
     if (oldReceiptId) await store.deleteReceipt(oldReceiptId).catch(() => {});

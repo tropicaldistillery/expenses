@@ -69,6 +69,11 @@ if (/^(1|true|yes)$/i.test(env.REQUIRE_DATABASE || "") && !env.DATABASE_URL) {
   fail("REQUIRE_DATABASE is set but DATABASE_URL is missing. Add the database's connection string as DATABASE_URL.");
 }
 
+// The first month on expense reports: nothing dated before it can be added.
+// Set FIRST_REPORT_MONTH to an empty value to allow any month.
+const firstReportMonth = env.FIRST_REPORT_MONTH === undefined ? "2027-01" : env.FIRST_REPORT_MONTH.trim();
+if (firstReportMonth && !/^\d{4}-(0[1-9]|1[0-2])$/.test(firstReportMonth)) fail("FIRST_REPORT_MONTH must look like 2027-01.");
+
 const cookieSecure = env.COOKIE_SECURE || "auto";
 if (!["auto", "always", "never"].includes(cookieSecure)) fail("COOKIE_SECURE must be auto, always or never.");
 
@@ -78,6 +83,7 @@ const config = {
   timeZone,
   claimPrefix,
   cookieSecure,
+  firstReportMonth: firstReportMonth || null,
   publicDir: path.join(ROOT, "public"),
   publicUrl: env.PUBLIC_URL || "",
   quickbooks: {
