@@ -20,7 +20,7 @@ import {
   statusBadge,
   toast,
 } from "./core.js";
-import { BUDGET_PERIODS, CATEGORIES, OBJECTIVES, STATUSES, TRANSITIONS, formatMoney, labelFor, monthLabel, monthOf, periodNoun, periodRange } from "./shared.js";
+import { BUDGET_PERIODS, CATEGORIES, OBJECTIVES, STATUSES, TRANSITIONS, US_STATES, formatMoney, isBrandClaim, labelFor, monthLabel, monthOf, periodNoun, periodRange, stateName } from "./shared.js";
 
 const state = {
   admin: null,
@@ -29,6 +29,7 @@ const state = {
   claims: [],
   overdue: [], // reports past due with lines not sent
   people: [],
+  brand: [], // each state's brand budget now
   tab: "review",
   selected: { review: new Set(), pay: new Set() },
   all: { status: "", person: "", from: "", to: "", q: "" },
@@ -140,6 +141,7 @@ async function load() {
   state.overdue = claims.overdue ?? [];
   state.today = claims.today;
   state.people = team.people;
+  state.brand = team.brand ?? [];
   for (const set of Object.values(state.selected)) {
     for (const id of set) if (!state.claims.some((c) => c.id === id)) set.delete(id);
   }
@@ -311,7 +313,7 @@ function claimTable(claims, { selectable = null, showStatus = false } = {}) {
             el("td", {}, c.requester.name, c.onTeam ? null : el("div", { class: "fine", text: "No longer on the team" })),
             el("td", {}, el("div", { text: formatCalendarDate(c.date) }), el("div", { class: "fine" }, `${monthLabel(c.month ?? monthOf(c.date))} report`, c.late ? el("span", { class: "flag late-tag", text: "Late" }) : null)),
             el("td", {}, el("div", { text: c.merchant }), el("div", { class: "fine", text: c.description.length > 90 ? `${c.description.slice(0, 90)}…` : c.description }), flagList(c)),
-            el("td", { class: "small", text: labelFor(CATEGORIES, c.category) }),
+            el("td", { class: "small", text: categoryText(c) }),
             el("td", {}, receiptLink(c)),
             showStatus ? el("td", {}, statusBadge(c.status)) : null,
             el("td", { class: "num" }, el("strong", { text: formatMoney(c.amountCents) }))
@@ -654,7 +656,8 @@ async function renderSpending() {
   clear(
     panel,
     controls,
-    el("p", { class: "muted", text: `${formatMoney(report.totalCents)} spent, ${rangeText}: ${formatMoney(report.byStatus.paid)} paid, ${formatMoney(report.byStatus.approved)} approved to pay, ${formatMoney(report.byStatus.submitted)} waiting. Declined claims aren't counted. Budgets show the current period.` }),
+    el("p", { class: "muted", text: `${formatMoney(report.totalCents)} spent, ${rangeText} (${formatMoney(report.teCents)} T&E, ${formatMoney(report.brandCents)} brand): ${formatMoney(report.byStatus.paid)} paid, ${formatMoney(report.byStatus.approved)} approved to pay, ${formatMoney(report.byStatus.submitted)} waiting. Declined claims aren't counted. Budgets show the current period.` }),
+    el("h2", { class: "section-title", text: "T&E by employee" }),
     el(
       "div",
       { class: "card table-wrap" },
@@ -664,7 +667,7 @@ async function renderSpending() {
         el(
           "thead",
           {},
-          el("tr", {}, el("th", { text: "Employee" }), el("th", { class: "num", text: "Claims" }), el("th", { class: "num", text: "Waiting" }), el("th", { class: "num", text: "Approved" }), el("th", { class: "num", text: "Paid" }), el("th", { class: "num", text: "Total" }), el("th", { text: "Budget now" }))
+          el("tr", {}, el("th", { text: "Employee" }), el("th", { class: "num", text: "Claims" }), el("th", { class: "num", text: "Waiting" }), el("th", { class: "num", text: "Approved" }), el("th", { class: "num", text: "Paid" }), el("th", { class: "num", text: "T&E total" }), el("th", { text: "T&E budget now" }))
         ),
         el(
           "tbody",
@@ -692,6 +695,39 @@ async function renderSpending() {
         )
       )
     ),
+    el("h2", { class: "section-title", text: "Brand budget by state" }),
+    report.brand.length
+      ? el(
+          "div",
+          { class: "card table-wrap" },
+          el(
+            "table",
+            { class: "table" },
+            el(
+              "thead",
+              {},
+              el("tr", {}, el("th", { text: "State" }), el("th", { class: "num", text: "Lines" }), el("th", { class: "num", text: "Waiting" }), el("th", { class: "num", text: "Approved" }), el("th", { class: "num", text: "Paid" }), el("th", { class: "num", text: "Total" }), el("th", { text: "Brand budget now" }))
+            ),
+            el(
+              "tbody",
+              {},
+              report.brand.map((b) =>
+                el(
+                  "tr",
+                  {},
+                  el("td", {}, el("strong", { text: b.name })),
+                  el("td", { class: "num", text: String(b.claims) }),
+                  el("td", { class: "num", text: formatMoney(b.byStatus.submitted) }),
+                  el("td", { class: "num", text: formatMoney(b.byStatus.approved) }),
+                  el("td", { class: "num", text: formatMoney(b.byStatus.paid) }),
+                  el("td", { class: "num" }, el("strong", { text: formatMoney(b.totalCents) })),
+                  el("td", {}, b.budget ? budgetCell(b.budget) : el("span", { class: "muted", text: "No budget now" }))
+                )
+              )
+            )
+          )
+        )
+      : empty("No state brand budgets yet", "Set them in Team & budgets, under State brand budgets."),
     el(
       "div",
       { class: "card card-pad" },
@@ -753,9 +789,16 @@ function renderAll() {
 /* ---------------------------------------------------------- claim drawer */
 
 /** The T&E policy details on a line, as [label, value] rows. */
+/** "Travel Meals", or "Brand Pull-Through · FL" for a state brand budget line. */
+function categoryText(claim) {
+  const label = labelFor(CATEGORIES, claim.category);
+  return isBrandClaim(claim) && claim.details?.state ? `${label} · ${claim.details.state}` : label;
+}
+
 function detailRows(claim) {
   const d = claim.details ?? {};
   const rows = [];
+  if (isBrandClaim(claim)) rows.push(["Charged to", d.state ? `${stateName(d.state)} brand budget` : "A state brand budget"]);
   if (d.market) rows.push(["Market", d.market === "high" ? "High-cost market" : "Standard market"]);
   if (claim.category === "airfare") rows.push(["Flight", d.longFlight ? "West Coast or over 4 hours" : "Standard"]);
   if (d.nights) rows.push(["Nights", String(d.nights)]);
@@ -784,7 +827,7 @@ function openClaim(id) {
         ["Employee", `${claim.requester.name} <${claim.requester.email}>`],
         ["Date", formatCalendarDate(claim.date)],
         ["Where", claim.merchant],
-        ["Category", labelFor(CATEGORIES, claim.category)],
+        ["Category", categoryText(claim)],
         ["Amount", formatMoney(claim.amountCents)],
         ["Business purpose", claim.description],
         ...detailRows(claim),
@@ -1043,7 +1086,7 @@ function periodSelect(name, selected = "year") {
 let teamDraft = null;
 let teamRowKey = 0;
 
-const blankRow = () => ({ key: ++teamRowKey, id: null, name: "", email: "", amount: "", period: "year", isAdmin: false });
+const blankRow = () => ({ key: ++teamRowKey, id: null, name: "", email: "", amount: "", period: "year", states: "", isAdmin: false });
 
 function dollars(cents) {
   return cents % 100 ? (cents / 100).toFixed(2) : String(cents / 100);
@@ -1057,6 +1100,7 @@ function savedRow(person) {
     email: person.email,
     amount: person.budget ? dollars(person.budget.amountCents) : "",
     period: person.budget?.period ?? "year",
+    states: (person.states ?? []).join(", "),
     isAdmin: person.isAdmin === true,
   };
 }
@@ -1068,7 +1112,8 @@ function freshDraft() {
   return rows;
 }
 
-const isBlank = (row) => !row.id && !row.name.trim() && !row.email.trim() && !row.amount.trim() && !row.isAdmin;
+const isBlank = (row) => !row.id && !row.name.trim() && !row.email.trim() && !row.amount.trim() && !row.states.trim() && !row.isAdmin;
+const sameStates = (a, b) => a.toUpperCase().split(/[\s,;]+/).filter(Boolean).sort().join() === b.toUpperCase().split(/[\s,;]+/).filter(Boolean).sort().join();
 
 /** How many rows differ from what's saved. */
 function teamChanges() {
@@ -1086,7 +1131,7 @@ function teamChanges() {
       continue;
     }
     const budgetChanged = row.amount.trim() !== before.amount || (row.amount.trim() && row.period !== before.period);
-    if (row.name.trim() !== before.name || row.email.trim().toLowerCase() !== before.email || budgetChanged || row.isAdmin !== before.isAdmin) changes += 1;
+    if (row.name.trim() !== before.name || row.email.trim().toLowerCase() !== before.email || budgetChanged || row.isAdmin !== before.isAdmin || !sameStates(row.states, before.states)) changes += 1;
   }
   return changes;
 }
@@ -1266,6 +1311,7 @@ function renderTeam() {
         cellInput(row, index, "amount", { label: `Budget for ${who}`, input: { type: "text", inputmode: "decimal", placeholder: "None", autocomplete: "off" } })
       ),
       el("td", {}, period),
+      el("td", { class: "states-cell" }, cellInput(row, index, "states", { label: `Brand budget states for ${who}`, input: { type: "text", maxlength: "200", placeholder: "Any", autocomplete: "off", spellcheck: "false", title: "State codes, like FL, GA. Empty: any state with a brand budget." } })),
       el("td", { class: "small" }, person ? budgetCell(person.budgetStatus) : el("span", { class: "muted", text: "New" })),
       el(
         "td",
@@ -1322,7 +1368,7 @@ function renderTeam() {
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     setAlert(alertBox, "");
-    const rows = teamDraft.map((r) => ({ id: r.id, name: r.name, email: r.email, isAdmin: r.isAdmin, budget: { amount: r.amount, period: r.period } }));
+    const rows = teamDraft.map((r) => ({ id: r.id, name: r.name, email: r.email, isAdmin: r.isAdmin, states: r.states, budget: { amount: r.amount, period: r.period } }));
     saveButton.disabled = true;
     try {
       const result = await adminApi("/api/admin/team", { method: "PUT", body: { rows, invite: inviteBox.checked } });
@@ -1360,9 +1406,10 @@ function renderTeam() {
             {},
             el("th", { text: "Name" }),
             el("th", { text: "Email" }),
-            el("th", { text: "Budget" }),
+            el("th", { text: "T&E budget" }),
             el("th", { text: "Per" }),
-            el("th", { text: "Used" }),
+            el("th", { text: "States", title: "Which state brand budgets they can charge. Empty: any state with a budget." }),
+            el("th", { text: "T&E used" }),
             el("th", { text: "Sign-in" }),
             el("th", { text: "Admin", title: "Admins sign in to this console with their own email and password" }),
             el("th", {}, el("span", { class: "sr-only", text: "Actions" }))
@@ -1396,13 +1443,145 @@ function renderTeam() {
     el(
       "div",
       { class: "toolbar" },
-      el("div", {}, el("h2", { text: `Team & budgets (${state.people.length})` }), el("p", { class: "muted small", text: "Type straight into the table, or paste rows from a spreadsheet (name, email, budget, period). Leave Budget empty for no budget." })),
+      el("div", {}, el("h2", { text: `Team & budgets (${state.people.length})` }), el("p", { class: "muted small", text: "Type straight into the table, or paste rows from a spreadsheet (name, email, budget, period). Each person's T&E budget is their own. States are the brand budgets they can charge pull-through to, like FL, GA; leave it empty for any state." })),
       el(
         "div",
         { class: "toolbar-actions" },
         el("button", { type: "button", class: "btn btn-secondary btn-sm", text: "Import CSV", onclick: () => fileInput.click() }),
         fileInput,
         notSetUp.length ? el("button", { type: "button", class: "btn btn-secondary btn-sm", text: `Invite everyone without a password (${notSetUp.length})`, onclick: () => invite(null) }) : null
+      )
+    ),
+    form,
+    brandPanel()
+  );
+}
+
+/* ------------------------------------------------------ state brand budgets */
+
+let brandDraft = null;
+let brandRowKey = 0;
+const blankBrandRow = () => ({ key: ++brandRowKey, state: "", amount: "", period: "year" });
+const savedBrandRows = () => state.brand.map((b) => ({ key: ++brandRowKey, state: b.state, amount: dollars(b.amountCents), period: b.period }));
+const brandKey = (rows) => rows.filter((r) => r.state || r.amount.trim()).map((r) => `${r.state}:${r.amount.trim()}:${r.period}`).sort().join("|");
+const brandChanged = () => Boolean(brandDraft) && brandKey(brandDraft) !== brandKey(savedBrandRows());
+
+window.addEventListener("beforeunload", (event) => {
+  if (brandChanged()) event.preventDefault();
+});
+
+/** Each state's brand budget, for brand pull-through, editable like the team table. */
+function brandPanel() {
+  if (!brandDraft || !brandChanged()) {
+    brandDraft = savedBrandRows();
+    brandDraft.push(blankBrandRow());
+  }
+  const status = new Map(state.brand.map((b) => [b.state, b]));
+  const alertBox = el("div", { class: "form-alert", role: "alert", hidden: true });
+  const saveButton = el("button", { type: "submit", class: "btn" });
+  const discardButton = el("button", { type: "button", class: "btn btn-secondary", text: "Discard changes", onclick: () => { brandDraft = null; redraw(); } });
+  const tbody = el("tbody", {});
+  const form = el("form", { class: "team-form brand-form", novalidate: true });
+  const refresh = () => {
+    const changed = brandChanged();
+    saveButton.textContent = changed ? "Save brand budgets" : "Saved";
+    saveButton.disabled = !changed;
+    discardButton.hidden = !changed;
+  };
+  const growIfLast = (row) => {
+    if (brandDraft[brandDraft.length - 1] === row && (row.state || row.amount.trim())) {
+      brandDraft.push(blankBrandRow());
+      draw();
+    }
+  };
+  function rowFor(row, i) {
+    const b = row.state ? status.get(row.state) : null;
+    const pick = el("select", { name: `brand.${i}.state`, "aria-label": `State, row ${i + 1}` }, options(US_STATES, { placeholder: "Choose a state…", selected: row.state }));
+    pick.addEventListener("change", () => { row.state = pick.value; refresh(); growIfLast(row); });
+    const amount = el("input", { name: `brand.${i}.budget`, type: "text", inputmode: "decimal", placeholder: "Budget", autocomplete: "off", value: row.amount, "aria-label": `Brand budget, row ${i + 1}` });
+    amount.addEventListener("input", () => { row.amount = amount.value; refresh(); });
+    amount.addEventListener("change", () => growIfLast(row));
+    const period = el("select", { name: `brand.${i}.budgetPeriod`, "aria-label": `Brand budget period, row ${i + 1}` }, options(BUDGET_PERIODS, { selected: row.period }));
+    period.addEventListener("change", () => { row.period = period.value; refresh(); });
+    const isSaved = Boolean(b) && b.state === row.state;
+    return el(
+      "tr",
+      { class: isSaved ? "" : "new-row" },
+      el("td", {}, pick),
+      el("td", { class: "budget-cell" }, el("span", { class: "money-prefix", "aria-hidden": "true", text: "$" }), amount),
+      el("td", {}, period),
+      el("td", { class: "small" }, isSaved ? budgetCell(b) : el("span", { class: "muted", text: row.state ? "Added when you save" : "" })),
+      el(
+        "td",
+        { class: "num row-actions" },
+        row.state || row.amount.trim()
+          ? el("button", {
+              type: "button",
+              class: "link-button",
+              text: "Remove",
+              "aria-label": `Remove ${row.state ? stateName(row.state) : "this row"}`,
+              onclick: () => {
+                brandDraft.splice(brandDraft.indexOf(row), 1);
+                if (!brandDraft.length || brandDraft[brandDraft.length - 1].state) brandDraft.push(blankBrandRow());
+                draw();
+                refresh();
+              },
+            })
+          : null
+      )
+    );
+  }
+  function draw() {
+    clear(tbody, brandDraft.map((row, i) => rowFor(row, i)));
+  }
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    setAlert(alertBox, "");
+    clearFieldErrors(form);
+    saveButton.disabled = true;
+    try {
+      const result = await adminApi("/api/admin/brand-budgets", { method: "PUT", body: { rows: brandDraft.map(({ state: code, amount, period }) => ({ state: code, amount, period })) } });
+      state.brand = result.brand;
+      brandDraft = null;
+      toast("Brand budgets saved.");
+      redraw();
+    } catch (error) {
+      setAlert(alertBox, error.message);
+      showFieldErrors(form, error.fieldErrors);
+      refresh();
+    }
+  });
+  const section = el("section", { class: "brand-panel", "aria-labelledby": "brand-title" });
+  function redraw() {
+    section.replaceWith(brandPanel());
+  }
+  draw();
+  refresh();
+  clear(
+    form,
+    alertBox,
+    el(
+      "div",
+      { class: "card table-wrap team-table brand-table" },
+      el(
+        "table",
+        { class: "table" },
+        el("thead", {}, el("tr", {}, el("th", { text: "State" }), el("th", { text: "Brand budget" }), el("th", { text: "Per" }), el("th", { text: "Used by the team" }), el("th", {}, el("span", { class: "sr-only", text: "Actions" })))),
+        tbody
+      )
+    ),
+    el("div", { class: "team-actions" }, el("span", { class: "spacer" }), discardButton, saveButton)
+  );
+  return clear(
+    section,
+    el(
+      "div",
+      { class: "toolbar" },
+      el(
+        "div",
+        {},
+        el("h2", { id: "brand-title", text: `State brand budgets (${state.brand.length})` }),
+        el("p", { class: "muted small", text: "Brand pull-through (our brand poured in an account) comes out of the state's brand budget, not the rep's T&E. Removing a state stops new lines there; its expenses stay." })
       )
     ),
     form

@@ -19,8 +19,12 @@ import {
   OBJECTIVES,
   STATUSES,
   TRANSITIONS,
+  US_STATES,
+  brandBudgetStatus,
   budgetStatus,
   claimFlags,
+  isBrandClaim,
+  stateName,
   labelFor,
   monthLabel,
   monthOf,
@@ -80,6 +84,12 @@ function readDetails(input, category, errors) {
     const nights = Number(src.nights);
     if (!Number.isInteger(nights) || nights < 1 || nights > 60) errors["details.nights"] = "Enter the number of nights.";
     else details.nights = nights;
+  }
+  if (category === "brand-pull") {
+    details.state = US_STATES.some((st) => st.id === src.state) ? src.state : "";
+    if (!details.state) errors["details.state"] = "Choose the state whose brand budget this comes from.";
+    details.account = cleanLine(src.account ?? "", 160);
+    if (!details.account) errors["details.account"] = "Enter the account and venue.";
   }
   if (category === "account-support") {
     const need = (key, max, message) => {
@@ -150,6 +160,7 @@ function assertReportOpen(db, personId, month, today) {
 /** Bring older data up to date: the policy's categories (and their QuickBooks accounts). */
 export function migrate(db) {
   db.reports ??= {};
+  db.brandBudgets ??= {};
   let changed = false;
   for (const claim of db.claims) {
     const next = LEGACY_CATEGORIES[claim.category];
@@ -179,6 +190,39 @@ export function migrate(db) {
   return changed;
 }
 
+/* ----------------------------------------------------------- brand budgets */
+
+/**
+ * The states someone may charge brand pull-through to: the states they're
+ * assigned in Team & budgets that have a brand budget, or, with no states
+ * assigned, every state with a brand budget.
+ */
+export function brandStatesFor(db, person) {
+  const budgeted = Object.keys(db.brandBudgets ?? {}).filter((code) => db.brandBudgets[code]?.amountCents > 0);
+  const mine = Array.isArray(person?.states) && person.states.length ? budgeted.filter((code) => person.states.includes(code)) : budgeted;
+  return mine.sort((a, b) => stateName(a).localeCompare(stateName(b)));
+}
+
+function assertBrandState(db, person, input) {
+  if (!isBrandClaim(input)) return;
+  const allowed = brandStatesFor(db, person);
+  if (!allowed.length) {
+    throw new ValidationError("No state brand budget is open to you yet. Ask an admin to set one up.", { "details.state": "No brand budget is open to you yet." });
+  }
+  if (!allowed.includes(input.details?.state)) {
+    throw new ValidationError("Choose one of your states.", { "details.state": `You can charge ${allowed.map(stateName).join(", ")}.` });
+  }
+}
+
+/** Each state's brand budget for the current period, with what's used. */
+export function brandReport(db, today, { states = null } = {}) {
+  const codes = states ?? Object.keys(db.brandBudgets ?? {});
+  return codes
+    .filter((code) => db.brandBudgets?.[code]?.amountCents > 0)
+    .map((code) => ({ state: code, name: stateName(code), ...brandBudgetStatus(db.brandBudgets[code], db.claims, code, today) }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
 /* -------------------------------------------------------------- employees */
 
 /**
@@ -187,6 +231,7 @@ export function migrate(db) {
  */
 export function createClaim(db, person, input, { at, today, prefix = "EX", receipt = null }) {
   assertReportOpen(db, person.id, monthOf(input.date), today ?? at.slice(0, 10));
+  assertBrandState(db, person, input);
   db.meta.nextClaimNumber ??= 1001;
   const number = `${prefix}-${db.meta.nextClaimNumber++}`;
   const claim = {
@@ -226,6 +271,8 @@ export function editOwnClaim(db, person, id, input, { at, today, receipt }) {
     assertReportOpen(db, person.id, monthOf(claim.date), day);
     if (monthOf(input.date) !== monthOf(claim.date)) assertReportOpen(db, person.id, monthOf(input.date), day);
   }
+  // A brand line already in a state can stay there, even if that state is no longer theirs.
+  if (!(isBrandClaim(claim) && isBrandClaim(input) && claim.details?.state === input.details?.state)) assertBrandState(db, person, input);
   const oldReceiptId = receipt !== undefined && claim.receipt?.id !== receipt?.id ? claim.receipt?.id ?? null : null;
   Object.assign(claim, {
     date: input.date,
@@ -455,6 +502,11 @@ export function adminView(claim, db, { today }) {
   // over: a claim that fit isn't flagged because of a later one.
   const upToThis = theirs.filter((c) => c.createdAt <= claim.createdAt);
   const budget = person?.budget && COUNTED_STATUSES.includes(claim.status) ? budgetStatus(person.budget, upToThis, claim.date) : null;
+  const stateBudget = isBrandClaim(claim) ? db.brandBudgets?.[claim.details?.state] : null;
+  const brand =
+    stateBudget && COUNTED_STATUSES.includes(claim.status)
+      ? brandBudgetStatus(stateBudget, db.claims.filter((c) => c.createdAt <= claim.createdAt), claim.details.state, claim.date)
+      : null;
   return {
     ...ownView(claim),
     personId: claim.personId,
@@ -463,7 +515,7 @@ export function adminView(claim, db, { today }) {
     submittedAt: claim.submittedAt ?? null,
     late: claim.late === true,
     history: claim.history,
-    flags: ["submitted", "approved"].includes(claim.status) ? claimFlags(claim, { others: theirs, budget, today }) : [],
+    flags: ["submitted", "approved"].includes(claim.status) ? claimFlags(claim, { others: theirs, budget, brand, today }) : [],
   };
 }
 
@@ -494,7 +546,7 @@ export function spendingReport(db, { from, to, today }) {
     return rows.get(personId);
   };
   for (const person of db.team.people) rowFor(person.id);
-  for (const claim of inRange) {
+  for (const claim of inRange.filter((c) => !isBrandClaim(c))) {
     const row = rowFor(claim.personId, claim.requester);
     row.claims += 1;
     row.totalCents += claim.amountCents;
@@ -504,9 +556,28 @@ export function spendingReport(db, { from, to, today }) {
   const people = [...rows.values()].sort((a, b) => b.totalCents - a.totalCents || a.name.localeCompare(b.name));
   const byCategory = {};
   for (const claim of inRange) byCategory[claim.category] = (byCategory[claim.category] ?? 0) + claim.amountCents;
+  // Brand pull-through by state, in the chosen dates, beside each state's budget now.
+  const brandInRange = inRange.filter(isBrandClaim);
+  const brandStates = [...new Set([...Object.keys(db.brandBudgets ?? {}).filter((code) => db.brandBudgets[code]?.amountCents > 0), ...brandInRange.map((c) => c.details?.state).filter(Boolean)])];
+  const brand = brandStates
+    .map((code) => {
+      const mine = brandInRange.filter((c) => c.details?.state === code);
+      return {
+        state: code,
+        name: stateName(code),
+        claims: mine.length,
+        totalCents: mine.reduce((n, c) => n + c.amountCents, 0),
+        byStatus: Object.fromEntries(COUNTED_STATUSES.map((st) => [st, mine.filter((c) => c.status === st).reduce((n, c) => n + c.amountCents, 0)])),
+        budget: db.brandBudgets?.[code] ? brandBudgetStatus(db.brandBudgets[code], db.claims, code, today) : null,
+      };
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
   return {
     from,
     to,
+    brand,
+    teCents: inRange.filter((c) => !isBrandClaim(c)).reduce((n, c) => n + c.amountCents, 0),
+    brandCents: brandInRange.reduce((n, c) => n + c.amountCents, 0),
     totalCents: inRange.reduce((n, c) => n + c.amountCents, 0),
     byStatus: Object.fromEntries(COUNTED_STATUSES.map((s) => [s, inRange.filter((c) => c.status === s).reduce((n, c) => n + c.amountCents, 0)])),
     byCategory,
@@ -524,7 +595,7 @@ export function csvCell(value) {
 }
 
 export function claimsToCsv(claims) {
-  const header = ["Claim", "Report", "Status", "Employee", "Email", "Date", "Merchant", "Category", "Amount", "Business reason", "Account", "Attendees", "Objective", "Result", "Next action", "Follow-up", "Approved in writing by", "Receipt", "Submitted", "Decided by", "Decision note", "Paid on", "Payment reference"];
+  const header = ["Claim", "Report", "Status", "Employee", "Email", "Date", "Merchant", "Category", "Budget", "State", "Amount", "Business reason", "Account", "Attendees", "Objective", "Result", "Next action", "Follow-up", "Approved in writing by", "Receipt", "Submitted", "Decided by", "Decision note", "Paid on", "Payment reference"];
   const rows = claims.map((c) => [
     c.number,
     monthLabel(monthOf(c.date)),
@@ -534,6 +605,8 @@ export function claimsToCsv(claims) {
     c.date,
     c.merchant,
     labelFor(CATEGORIES, c.category),
+    isBrandClaim(c) ? "Brand" : "T&E",
+    isBrandClaim(c) ? c.details?.state ?? "" : "",
     (c.amountCents / 100).toFixed(2),
     c.description,
     c.details?.account ?? "",

@@ -22,6 +22,8 @@ import {
 } from "./auth.mjs";
 import {
   adminView,
+  brandReport,
+  brandStatesFor,
   claimsToCsv,
   createClaim,
   decideClaims,
@@ -45,6 +47,7 @@ import {
   MAX_PEOPLE,
   acceptInvite,
   addPeople,
+  saveBrandBudgets,
   saveTeamTable,
   adminPerson,
   applyBudgets,
@@ -527,6 +530,7 @@ export async function createApp({ store, config, notify = () => {}, mailer = nul
       today: now,
       scanOn: scanner.enabled,
       budget: budgetStatus(person.budget, mine, now),
+      brand: brandReport(db, now, { states: brandStatesFor(db, person) }),
       reports: reportsFor(db, person.id, now),
       claims: mine
         .slice()
@@ -550,7 +554,7 @@ export async function createApp({ store, config, notify = () => {}, mailer = nul
     });
     const db = await store.read();
     const mine = db.claims.filter((c) => c.personId === person.id);
-    sendJson(res, 201, { ok: true, claim: ownView(claim), budget: budgetStatus(person.budget, mine, today()) });
+    sendJson(res, 201, { ok: true, claim: ownView(claim), budget: budgetStatus(person.budget, mine, today()), brand: brandReport(db, today(), { states: brandStatesFor(db, person) }) });
   }
 
   async function changeClaim({ req, res, user, params }) {
@@ -733,7 +737,14 @@ export async function createApp({ store, config, notify = () => {}, mailer = nul
     // Admin: team and budgets
     ["GET", "/api/admin/team", "admin", async ({ res }) => {
       const db = await store.read();
-      sendJson(res, 200, { ok: true, people: teamReport(db), inviteEmail: Boolean(mailer?.enabled) });
+      sendJson(res, 200, { ok: true, people: teamReport(db), brand: brandReport(db, today()), inviteEmail: Boolean(mailer?.enabled) });
+    }],
+
+    // Every state's brand budget at once: { rows: [{ state, amount, period }] }
+    ["PUT", "/api/admin/brand-budgets", "admin", async ({ req, res, admin }) => {
+      const body = await readJson(req);
+      await store.mutate((db) => saveBrandBudgets(db, body.rows, { by: admin.name, at: clock().toISOString() }));
+      sendJson(res, 200, { ok: true, brand: brandReport(await store.read(), today()) });
     }],
 
     // { entries, budget: { amount, period }, invite }

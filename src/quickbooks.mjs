@@ -48,6 +48,7 @@ const HINTS = {
   "ground-transportation": [/ground|transportation|rideshare|rental car|mileage|parking|toll/i, /vehicle|auto\b/i, /^travel$/i, /travel(?!.*meal)/i],
   "account-support": [/account support|entertain/i, /EntertainmentMeals|Entertainment|PromotionalMeals/, /sampl|tasting|promotion|marketing|advertis/i, /AdvertisingPromotional/],
   "other-travel": [/^travel$/i, /travel(?!.*meal)/i, /reimburs/i],
+  "brand-pull": [/brand|depletion|pull.?through/i, /sampl|tasting|promotion|marketing|advertis/i, /AdvertisingPromotional/],
 };
 
 /** The likeliest expense account for each category, from the account list. */
@@ -389,7 +390,9 @@ export function createQuickBooks({
     const vendorId = await vendorFor(claim);
     const existing = (await query("Bill", `DocNumber = '${quote(claim.number)}'`)).find((b) => b.VendorRef?.value === vendorId);
     if (existing) return existing.Id;
-    const what = `${claim.merchant}: ${claim.description}`.slice(0, 4000);
+    // Brand pull-through names its state, so marketing can be split by state in QuickBooks.
+    const brandNote = claim.category === "brand-pull" && claim.details?.state ? `Brand ${claim.details.state} · ${claim.details.account ?? ""} · ` : "";
+    const what = `${brandNote}${claim.merchant}: ${claim.description}`.slice(0, 4000);
     const { Bill } = await call("POST", "bill", {
       body: {
         VendorRef: { value: vendorId },

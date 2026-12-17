@@ -453,6 +453,57 @@ describe("the app", () => {
     assert.deepEqual([kai.budget.amountCents, kai.budget.period], [100000, "quarter"]);
   });
 
+  test("brand pull-through comes out of a state's brand budget, not the rep's T&E", async () => {
+    const dup = await admin.put("/api/admin/brand-budgets", { rows: [{ state: "FL", amount: "5000" }, { state: "fl", amount: "10" }] });
+    assert.equal(dup.status, 400, dup.text);
+    assert.ok(dup.json.fieldErrors["brand.1.state"]);
+    const saved = await admin.put("/api/admin/brand-budgets", { rows: [{ state: "FL", amount: "5,000", period: "year" }, { state: "GA", amount: "2000" }, { state: "", amount: "" }] });
+    assert.equal(saved.status, 200, saved.text);
+    assert.deepEqual(saved.json.brand.map((b) => [b.state, b.amountCents, b.period]), [["FL", 500000, "year"], ["GA", 200000, "year"]]);
+
+    // Jane may charge Florida only; with no states, any budgeted state.
+    const janeRow = (await admin.get("/api/admin/team")).json.people.find((p) => p.email === "jane@td.com");
+    const badState = await admin.put("/api/admin/team", { rows: [{ id: janeRow.id, name: janeRow.name, email: janeRow.email, states: "FL, Narnia", budget: { amount: "750", period: "month" } }] });
+    assert.ok(badState.json.fieldErrors["rows.0.states"]);
+    assert.equal((await admin.put("/api/admin/team", { rows: [{ id: janeRow.id, name: janeRow.name, email: janeRow.email, states: "florida", budget: { amount: "750", period: "month" } }] })).status, 200);
+    assert.deepEqual((await admin.get("/api/admin/team")).json.people.find((p) => p.id === janeRow.id).states, ["FL"]);
+
+    const before = (await jane.get("/api/me")).json;
+    assert.deepEqual(before.brand.map((b) => b.state), ["FL"]);
+
+    const line = { date: "2026-12-14", amount: "60", merchant: "Bern's Steak House", category: "brand-pull", description: "Rounds of the rum daiquiri for the bar team", details: { account: "Bern's, Tampa", state: "GA" } };
+    const wrong = await jane.post("/api/claims", line);
+    assert.equal(wrong.status, 400);
+    assert.match(wrong.json.fieldErrors["details.state"], /Florida/);
+    const noAccount = await jane.post("/api/claims", { ...line, details: { state: "FL" } });
+    assert.ok(noAccount.json.fieldErrors["details.account"]);
+    const ok = await jane.post("/api/claims", { ...line, details: { account: "Bern's, Tampa", state: "FL" } });
+    assert.equal(ok.status, 201, ok.text);
+    assert.equal(ok.json.budget.usedCents, before.budget.usedCents, "the T&E budget doesn't move");
+    assert.equal(ok.json.brand[0].usedCents, 6000);
+
+    await admin.put("/api/admin/team", { rows: [{ id: janeRow.id, name: janeRow.name, email: janeRow.email, states: "", budget: { amount: "750", period: "month" } }] });
+    assert.deepEqual((await jane.get("/api/me")).json.brand.map((b) => b.state), ["FL", "GA"]);
+    const big = await jane.post("/api/claims", { ...line, amount: "2100", details: { account: "Ponce City Market, Atlanta", state: "GA", approvedBy: "Allie" } });
+    assert.equal(big.status, 201, big.text);
+    assert.equal((await jane.post("/api/reports/2026-12/submit", {})).status, 200);
+    assert.ok(sent.at(-1).flags.some((f) => /Over the Georgia brand budget this year by \$100\.00/.test(f)), JSON.stringify(sent.at(-1)));
+
+    const spending = (await admin.get("/api/admin/spending?from=2026-12-01&to=2026-12-31")).json;
+    const fl = spending.brand.find((b) => b.state === "FL");
+    const ga = spending.brand.find((b) => b.state === "GA");
+    assert.deepEqual([fl.totalCents, fl.budget.leftCents, ga.totalCents, ga.budget.over], [6000, 494000, 210000, true]);
+    assert.equal(spending.brandCents, 216000);
+    assert.ok(!spending.people.some((p) => p.byCategory["brand-pull"]), "brand lines aren't in anyone's T&E");
+    const csv = (await admin.get("/api/admin/claims.csv")).text;
+    assert.match(csv, /"Brand Pull-Through","Brand","FL","60.00"/);
+
+    // Taking Georgia's budget away keeps its lines but closes it to new ones.
+    await admin.put("/api/admin/brand-budgets", { rows: [{ state: "FL", amount: "5000" }] });
+    assert.deepEqual((await jane.get("/api/me")).json.brand.map((b) => b.state), ["FL"]);
+    assert.equal((await jane.post("/api/claims", { ...line, details: { account: "x", state: "GA" } })).status, 400);
+  });
+
   test("a team member ticked as Admin signs in to the console with their own login", async () => {
     const people = (await admin.get("/api/admin/team")).json.people;
     const rows = people.map((p) => ({ id: p.id, name: p.name, email: p.email, isAdmin: p.email === "jane@td.com", budget: { amount: p.budget ? String(p.budget.amountCents / 100) : "", period: p.budget?.period ?? "month" } }));

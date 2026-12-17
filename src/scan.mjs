@@ -8,7 +8,8 @@ import { CATEGORIES, HIGH_COST_MARKETS, MAX_CLAIM_CENTS, parseMoney } from "../p
 
 export const SCAN_MODEL = "claude-opus-5-5";
 
-const CATEGORY_IDS = CATEGORIES.map((c) => c.id);
+// Brand pull-through is the rep's call (it needs a state), so a scan never picks it.
+const CATEGORY_IDS = CATEGORIES.filter((c) => !c.brand).map((c) => c.id);
 
 const SCHEMA = {
   type: "object",

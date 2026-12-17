@@ -50,6 +50,11 @@
     </div>
 
     <div class="kpis kpis-4" id="summary" aria-live="polite"></div>
+    <section class="brand-summary" id="brand-summary" aria-labelledby="brand-summary-title" hidden>
+      <h2 id="brand-summary-title">State brand budgets</h2>
+      <p class="muted small">For pouring our brand in an account: choose <strong>Brand Pull-Through</strong> as the category. These don't come out of your own T&amp;E budget.</p>
+      <div class="kpis kpis-4" id="brand-cards"></div>
+    </section>
 
     <div class="report-list" id="claims">
       <div class="card skeleton claim-skel"></div>
@@ -77,7 +82,7 @@
             </div>
             <input type="hidden" name="receipt">
           </div>
-          <p class="hint">An itemized receipt is needed for anything over $25 and for all account support. Photos are shrunk before they upload.</p>
+          <p class="hint">An itemized receipt is needed for anything over $25, and for all account support and brand pull-through. Photos are shrunk before they upload.</p>
         </div>
         <div class="span-6 scan-note" id="scan-note" role="status" hidden></div>
         <div class="field span-3">
@@ -95,6 +100,15 @@
         <div class="field span-6">
           <label for="category">Category</label>
           <select id="category" name="category" required></select>
+        </div>
+        <div class="field span-6" data-for="brand-pull" hidden>
+          <label for="d-state">State brand budget</label>
+          <select id="d-state" name="details.state"></select>
+          <p class="hint" id="brand-hint"></p>
+        </div>
+        <div class="field span-6" data-for="account-support brand-pull" hidden>
+          <label for="d-account">Account and venue</label>
+          <input id="d-account" name="details.account" type="text" maxlength="160" autocomplete="off" placeholder="e.g. Bern's Steak House, Tampa">
         </div>
         <div class="field span-3" data-for="lodging travel-meals account-support" hidden>
           <label for="d-market">Market</label>
@@ -119,11 +133,7 @@
         <fieldset class="span-6 detail-set" data-for="account-support" hidden>
           <legend>Account support details</legend>
           <div class="form-grid">
-            <div class="field span-4">
-              <label for="d-account">Account and venue</label>
-              <input id="d-account" name="details.account" type="text" maxlength="160" autocomplete="off" placeholder="e.g. Bern's Steak House, Tampa">
-            </div>
-            <div class="field span-2">
+            <div class="field span-3">
               <label for="d-guests">People</label>
               <input id="d-guests" name="details.guests" type="number" inputmode="numeric" min="1" max="200" step="1">
               <p class="hint">Counting Tropical staff</p>

@@ -16,7 +16,7 @@
 
 import { createHash, randomBytes, randomInt, randomUUID, scrypt, timingSafeEqual } from "node:crypto";
 
-import { BUDGET_PERIODS, parseMoney } from "../public/assets/shared.js";
+import { BUDGET_PERIODS, parseMoney, parseStates, stateName } from "../public/assets/shared.js";
 import { ValidationError, cleanLine, isValidEmail, normalizeEmail } from "./validation.mjs";
 
 export const MAX_PEOPLE = 1000;
@@ -433,7 +433,8 @@ export function saveTeamTable(db, rows, { by, at }) {
     const budgetIn = src.budget && typeof src.budget === "object" ? src.budget : {};
     const amount = String(budgetIn.amount ?? "").trim();
     const isAdmin = src.isAdmin === true;
-    if (!id && !name && !rawEmail && !amount && !isAdmin) return;
+    const statesText = String(src.states ?? "").trim();
+    if (!id && !name && !rawEmail && !amount && !isAdmin && !statesText) return;
 
     const person = id ? team.people.find((p) => p.id === id) : null;
     const field = `rows.${i}`;
@@ -454,7 +455,9 @@ export function saveTeamTable(db, rows, { by, at }) {
     }
 
     const budget = readBudget({ amount, period: budgetIn.period }, errors, `${field}.budget`);
-    plan.push({ person, name, email, budget, isAdmin });
+    const { codes: states, unknown } = parseStates(statesText);
+    if (unknown.length) errors[`${field}.states`] = `"${unknown[0]}" isn't a state. Use codes like FL, GA.`;
+    plan.push({ person, name, email, budget, isAdmin, states });
   });
 
   if (Object.keys(errors).length) throw new ValidationError("Some rows need attention.", errors);
@@ -465,7 +468,8 @@ export function saveTeamTable(db, rows, { by, at }) {
   const taken = codesInUse(team);
   const added = [];
   const updated = [];
-  for (const { person, name, email, budget, isAdmin } of plan) {
+  const sameStates = (a = [], b = []) => a.length === b.length && a.every((code) => b.includes(code));
+  for (const { person, name, email, budget, isAdmin, states } of plan) {
     if (person) {
       let changed = false;
       if (person.name !== name) {
@@ -485,6 +489,10 @@ export function saveTeamTable(db, rows, { by, at }) {
         person.isAdmin = isAdmin;
         changed = true;
       }
+      if (!sameStates(person.states ?? [], states)) {
+        person.states = states;
+        changed = true;
+      }
       if (changed) updated.push(person);
       continue;
     }
@@ -494,6 +502,7 @@ export function saveTeamTable(db, rows, { by, at }) {
       fresh.budgetSetAt = at;
     }
     if (isAdmin) fresh.isAdmin = true;
+    if (states.length) fresh.states = states;
     taken.add(fresh.code);
     team.people.push(fresh);
     added.push(fresh);
@@ -533,5 +542,44 @@ export function adminPerson(person, member = {}) {
     lastSignInAt: member.lastSignInAt ?? null,
     budget: person.budget ?? null,
     isAdmin: person.isAdmin === true,
+    states: person.states ?? [],
   };
+}
+
+/* ---------------------------------------------------------- brand budgets */
+
+/**
+ * Save every state's brand budget at once: rows of { state, amount, period }.
+ * A state left out, or with no amount, has its budget taken away (its
+ * claims stay). Errors are keyed "brand.<index>.<field>".
+ */
+export function saveBrandBudgets(db, rows, { by, at }) {
+  if (!Array.isArray(rows)) throw new ValidationError("There's nothing to save.", {});
+  if (rows.length > 60) throw new ValidationError("That's more states than there are.", {});
+  const errors = {};
+  const next = {};
+  rows.forEach((row, i) => {
+    const src = row && typeof row === "object" ? row : {};
+    const stateText = String(src.state ?? "").trim();
+    const amount = String(src.amount ?? "").trim();
+    if (!stateText && !amount) return;
+    const field = `brand.${i}`;
+    const { codes, unknown } = parseStates(stateText);
+    if (!stateText) errors[`${field}.state`] = "Choose the state.";
+    else if (unknown.length || codes.length !== 1) errors[`${field}.state`] = "Choose one state.";
+    else if (next[codes[0]] !== undefined) errors[`${field}.state`] = `${stateName(codes[0])} is in the list twice.`;
+    const budget = readBudget({ amount, period: src.period }, errors, `${field}.budget`);
+    if (!amount && !errors[`${field}.state`]) errors[`${field}.budget`] = "Enter the brand budget.";
+    if (codes.length === 1 && next[codes[0]] === undefined) next[codes[0]] = budget;
+  });
+  if (Object.keys(errors).length) throw new ValidationError("Some states need attention.", errors);
+  const before = db.brandBudgets ?? {};
+  db.brandBudgets = {};
+  for (const [code, budget] of Object.entries(next)) {
+    if (!budget) continue;
+    const old = before[code];
+    const same = old && old.amountCents === budget.amountCents && old.period === budget.period;
+    db.brandBudgets[code] = same ? old : { ...budget, setAt: at, setBy: by };
+  }
+  return db.brandBudgets;
 }

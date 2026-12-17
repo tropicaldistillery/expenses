@@ -36,7 +36,9 @@ import {
   parseMoney,
   periodNoun,
   periodRange,
+  isBrandClaim,
   policyFlags,
+  stateName,
 } from "./shared.js";
 
 const drawer = createDrawer($("#claim-drawer"));
@@ -44,7 +46,7 @@ const form = $("#claim-form");
 const alertBox = $(".form-alert", form);
 const submitButton = $("#claim-submit");
 
-let me = null; // { user, today, budget, reports, claims }
+let me = null; // { user, today, budget, brand, reports, claims }
 let editing = null; // the line being changed, or null for a new one
 // The receipt on the form: { id, type, url } once uploaded, or null.
 let receipt = null;
@@ -91,7 +93,7 @@ function renderSummary() {
     ? el(
         "div",
         { class: "card budget-card" },
-        el("div", { class: "kpi-label", text: `Budget left ${periodNoun(budget.period)}` }),
+        el("div", { class: "kpi-label", text: `T&E budget left ${periodNoun(budget.period)}` }),
         el("div", { class: `budget-left${budget.over ? " over" : ""}`, text: budget.over ? `${formatMoney(-budget.leftCents)} over` : formatMoney(budget.leftCents) }),
         meter(budget),
         el(
@@ -101,7 +103,7 @@ function renderSummary() {
           budget.pendingCents ? el("span", { text: `${formatMoney(budget.pendingCents)} not approved yet` }) : null
         )
       )
-    : el("div", { class: "card kpi" }, el("div", { class: "kpi-label", text: "Budget" }), el("div", { class: "kpi-value money", text: "—" }), el("div", { class: "kpi-sub", text: "No budget set for you." }));
+    : el("div", { class: "card kpi" }, el("div", { class: "kpi-label", text: "T&E budget" }), el("div", { class: "kpi-value money", text: "—" }), el("div", { class: "kpi-sub", text: "No budget set for you." }));
 
   const toSend = reports.filter((r) => r.draftCount && r.state !== "locked");
   const next = toSend.at(-1); // the oldest report still to send
@@ -117,6 +119,23 @@ function renderSummary() {
     ),
     kpi("Waiting for approval", formatMoney(sum(waiting)), plural(waiting.length, "expense")),
     kpi(`Paid back in ${year}`, formatMoney(sum(paidThisYear)), plural(paidThisYear.length, "expense"))
+  );
+
+  // The state brand budgets this person can charge pull-through to.
+  const brand = me.brand ?? [];
+  $("#brand-summary").hidden = !brand.length;
+  clear(
+    $("#brand-cards"),
+    brand.map((b) =>
+      el(
+        "div",
+        { class: "card budget-card" },
+        el("div", { class: "kpi-label", text: `${b.name} brand budget left ${periodNoun(b.period)}` }),
+        el("div", { class: `budget-left${b.over ? " over" : ""}`, text: b.over ? `${formatMoney(-b.leftCents)} over` : formatMoney(b.leftCents) }),
+        meter(b),
+        el("div", { class: "meter-legend" }, el("span", { text: `${formatMoney(b.usedCents)} of ${formatMoney(b.amountCents)} used by the team` }))
+      )
+    )
   );
 }
 
@@ -154,6 +173,7 @@ function detailLine(claim) {
   if (d.market === "high") bits.push("High-cost market");
   if (d.nights) bits.push(plural(d.nights, "night"));
   if (d.longFlight) bits.push("West Coast / long flight");
+  if (isBrandClaim(claim) && d.state) bits.push(`${stateName(d.state)} brand budget`);
   if (d.account) bits.push(d.account);
   if (d.guests) bits.push(plural(d.guests, "person").replace("persons", "people"));
   if (d.objective) bits.push(labelFor(OBJECTIVES, d.objective));
@@ -315,6 +335,10 @@ function updateMarketHint() {
   if (category === "travel-meals") text = `Limit ${formatMoney(POLICY.travelMealsPerDayCents[market])} a day for all meals. ${text}`;
   if (category === "account-support") text = `Limit ${formatMoney(POLICY.accountSupportPerPersonCents[market])} a person, tax and tip included. ${text}`;
   $("#market-hint").textContent = text;
+  const b = (me.brand ?? []).find((x) => x.state === $("#d-state").value);
+  $("#brand-hint").textContent = b
+    ? `${b.over ? `${formatMoney(-b.leftCents)} over` : `${formatMoney(b.leftCents)} left`} of ${formatMoney(b.amountCents)} ${periodNoun(b.period)}. For our brand poured in an account; meals with buyers are Account Support.`
+    : "For our brand poured in an account; meals with buyers are Account Support.";
 }
 
 function readDetails() {
@@ -323,6 +347,10 @@ function readDetails() {
   if (["lodging", "travel-meals", "account-support"].includes(category)) details.market = $("#d-market").value;
   if (category === "airfare") details.longFlight = $("#d-long").checked;
   if (category === "lodging") details.nights = Number($("#d-nights").value);
+  if (category === "brand-pull") {
+    details.state = $("#d-state").value;
+    details.account = $("#d-account").value;
+  }
   if (category === "account-support") {
     details.account = $("#d-account").value;
     details.attendees = $("#d-attendees").value;
@@ -347,7 +375,12 @@ function openForm(claim, month = null) {
   clearFieldErrors(form);
   setAlert(alertBox, "");
   const d = claim?.details ?? {};
-  clear($("#category"), options(CATEGORIES, { placeholder: "Choose…", selected: claim?.category }));
+  // Brand pull-through is offered only to people with a state brand budget open to them.
+  const brandStates = (me.brand ?? []).map((b) => [b.state, b.name]);
+  if (claim && isBrandClaim(claim) && d.state && !brandStates.some(([code]) => code === d.state)) brandStates.push([d.state, stateName(d.state)]);
+  const categories = CATEGORIES.filter((c) => !c.brand || brandStates.length);
+  clear($("#category"), options(categories, { placeholder: "Choose…", selected: claim?.category }));
+  clear($("#d-state"), options(brandStates, { placeholder: brandStates.length === 1 ? null : "Choose…", selected: d.state ?? (brandStates.length === 1 ? brandStates[0][0] : "") }));
   clear($("#d-objective"), options(OBJECTIVES, { placeholder: "Choose…", selected: d.objective }));
   clear($("#d-approved"), options(APPROVERS.map((name) => [name, name]), { placeholder: "No written approval", selected: d.approvedBy }));
   $("#date").max = me.today;
@@ -408,12 +441,24 @@ function updateChecks() {
   }
 
   const box = $("#budget-warning");
-  const budget = me.budget;
   box.hidden = true;
+  if (category === "brand-pull") {
+    const b = (me.brand ?? []).find((x) => x.state === $("#d-state").value);
+    if (!b || !amount || !date) return;
+    const { from, to } = periodRange(b.period, me.today);
+    if (date < from || date > to) return;
+    const before = editing && isBrandClaim(editing) && editing.details?.state === b.state && BUDGET_STATUSES.includes(editing.status) && editing.date >= from && editing.date <= to ? editing.amountCents : 0;
+    const after = b.usedCents - before + amount;
+    if (after <= b.amountCents) return;
+    box.textContent = `This puts the ${b.name} brand budget ${formatMoney(after - b.amountCents)} over its ${formatMoney(b.amountCents)} ${periodNoun(b.period)}. You can still add it; the admin will see that it's over.`;
+    box.hidden = false;
+    return;
+  }
+  const budget = me.budget;
   if (!budget || !amount || !date) return;
   const { from, to } = periodRange(budget.period, me.today);
   if (date < from || date > to) return;
-  const before = editing && BUDGET_STATUSES.includes(editing.status) && editing.date >= from && editing.date <= to ? editing.amountCents : 0;
+  const before = editing && !isBrandClaim(editing) && BUDGET_STATUSES.includes(editing.status) && editing.date >= from && editing.date <= to ? editing.amountCents : 0;
   const after = budget.usedCents - before + amount;
   if (after <= budget.amountCents) return;
   box.textContent = `This puts you ${formatMoney(after - budget.amountCents)} over your ${formatMoney(budget.amountCents)} budget ${periodNoun(budget.period)}. You can still add it; the admin will see that it's over.`;
@@ -430,6 +475,7 @@ $("#date").addEventListener("change", () => {
   updateChecks();
 });
 $("#d-market").addEventListener("change", updateMarketHint);
+$("#d-state").addEventListener("change", updateMarketHint);
 form.addEventListener("input", (event) => {
   if (event.isTrusted && event.target.name) touched.add(event.target.name);
   updateChecks();

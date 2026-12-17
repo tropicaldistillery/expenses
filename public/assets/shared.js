@@ -11,7 +11,48 @@ export const CATEGORIES = [
   { id: "ground-transportation", label: "Ground Transportation" },
   { id: "account-support", label: "Account Support" },
   { id: "other-travel", label: "Other Travel" },
+  // Charged to a state's brand budget, not the person's own T&E budget:
+  // pouring our brand in an account to get it tried and reordered.
+  { id: "brand-pull", label: "Brand Pull-Through", brand: true },
 ];
+
+export const BRAND_CATEGORY_IDS = CATEGORIES.filter((c) => c.brand).map((c) => c.id);
+
+/** True when a claim is charged to a state's brand budget rather than T&E. */
+export function isBrandClaim(claim) {
+  return BRAND_CATEGORY_IDS.includes(claim?.category);
+}
+
+export const US_STATES = [
+  ["AL", "Alabama"], ["AK", "Alaska"], ["AZ", "Arizona"], ["AR", "Arkansas"], ["CA", "California"], ["CO", "Colorado"],
+  ["CT", "Connecticut"], ["DE", "Delaware"], ["DC", "District of Columbia"], ["FL", "Florida"], ["GA", "Georgia"],
+  ["HI", "Hawaii"], ["ID", "Idaho"], ["IL", "Illinois"], ["IN", "Indiana"], ["IA", "Iowa"], ["KS", "Kansas"],
+  ["KY", "Kentucky"], ["LA", "Louisiana"], ["ME", "Maine"], ["MD", "Maryland"], ["MA", "Massachusetts"],
+  ["MI", "Michigan"], ["MN", "Minnesota"], ["MS", "Mississippi"], ["MO", "Missouri"], ["MT", "Montana"],
+  ["NE", "Nebraska"], ["NV", "Nevada"], ["NH", "New Hampshire"], ["NJ", "New Jersey"], ["NM", "New Mexico"],
+  ["NY", "New York"], ["NC", "North Carolina"], ["ND", "North Dakota"], ["OH", "Ohio"], ["OK", "Oklahoma"],
+  ["OR", "Oregon"], ["PA", "Pennsylvania"], ["PR", "Puerto Rico"], ["RI", "Rhode Island"], ["SC", "South Carolina"],
+  ["SD", "South Dakota"], ["TN", "Tennessee"], ["TX", "Texas"], ["UT", "Utah"], ["VT", "Vermont"], ["VA", "Virginia"],
+  ["WA", "Washington"], ["WV", "West Virginia"], ["WI", "Wisconsin"], ["WY", "Wyoming"],
+].map(([id, label]) => ({ id, label }));
+
+export function stateName(code) {
+  return US_STATES.find((s) => s.id === code)?.label ?? code;
+}
+
+/** "fl, Georgia; TX" → ["FL", "GA", "TX"]; unknown names come back in `unknown`. */
+export function parseStates(text) {
+  const codes = [];
+  const unknown = [];
+  for (const part of String(text ?? "").split(/[,;/\n]+/)) {
+    const word = part.trim();
+    if (!word) continue;
+    const hit = US_STATES.find((s) => s.id === word.toUpperCase() || s.label.toLowerCase() === word.toLowerCase());
+    if (!hit) unknown.push(word);
+    else if (!codes.includes(hit.id)) codes.push(hit.id);
+  }
+  return { codes, unknown };
+}
 
 // Categories used before the policy, and where their claims moved.
 export const LEGACY_CATEGORIES = {
@@ -182,13 +223,15 @@ export function policyFlags(claim, { sameDayMealsCents = 0 } = {}) {
     if (day > limit && !approved) flags.push(`Travel meals that day total ${formatMoney(day)}, over the ${formatMoney(limit)} daily limit`);
   }
 
+  if (isBrandClaim(claim) && !claim.receipt) flags.push("Brand pull-through needs an itemized receipt showing our brand");
+
   if (claim.category === "account-support") {
     const people = Math.max(1, Number(d.guests) || 1);
     const limit = POLICY.accountSupportPerPersonCents[market];
     const each = Math.round(amount / people);
     if (each > limit && !approved) flags.push(`${formatMoney(each)} a person is over the ${formatMoney(limit)} limit: needs written approval`);
     if (!claim.receipt) flags.push("Account support needs an itemized receipt");
-  } else if (!claim.receipt) {
+  } else if (!claim.receipt && !isBrandClaim(claim)) {
     flags.push(amount > POLICY.itemizedReceiptOverCents ? `No receipt: needs an itemized receipt over ${formatMoney(POLICY.itemizedReceiptOverCents)}` : "No proof of purchase");
   }
   return flags;
@@ -230,6 +273,19 @@ export function periodNoun(period) {
  * or paid. Null when they have no budget.
  */
 export function budgetStatus(budget, claims, today) {
+  // A person's own budget is for T&E: brand pull-through has its state's budget.
+  return statusAgainst(budget, claims.filter((c) => !isBrandClaim(c)), today);
+}
+
+/**
+ * Where a state stands against its brand budget: every brand claim charged
+ * to that state, from anyone, waiting, approved or paid in the period.
+ */
+export function brandBudgetStatus(budget, claims, stateCode, today) {
+  return statusAgainst(budget, claims.filter((c) => isBrandClaim(c) && c.details?.state === stateCode), today);
+}
+
+function statusAgainst(budget, claims, today) {
   if (!budget || !(budget.amountCents > 0)) return null;
   const { from, to } = periodRange(budget.period, today);
   const inPeriod = claims.filter((c) => BUDGET_STATUSES.includes(c.status) && c.date >= from && c.date <= to);
@@ -251,7 +307,7 @@ export function budgetStatus(budget, claims, today) {
  * Warnings shown to the approver. `others` are the same person's other
  * claims; `budget` their budget status with this claim counted.
  */
-export function claimFlags(claim, { others = [], budget = null, today }) {
+export function claimFlags(claim, { others = [], budget = null, brand = null, today }) {
   const sameDayMealsCents = claim.category === "travel-meals"
     ? others.filter((o) => o.id !== claim.id && o.category === "travel-meals" && o.date === claim.date && o.status !== "declined").reduce((n, o) => n + o.amountCents, 0)
     : 0;
@@ -269,6 +325,7 @@ export function claimFlags(claim, { others = [], budget = null, today }) {
     const age = (Date.parse(`${today}T00:00:00Z`) - Date.parse(`${claim.date}T00:00:00Z`)) / 86_400_000;
     if (age > STALE_DAYS) flags.push(`Spent over ${STALE_DAYS} days ago`);
   }
-  if (budget?.over) flags.push(`Over budget ${periodNoun(budget.period)} by ${formatMoney(budget.usedCents - budget.amountCents)}`);
+  if (budget?.over && !isBrandClaim(claim)) flags.push(`Over budget ${periodNoun(budget.period)} by ${formatMoney(budget.usedCents - budget.amountCents)}`);
+  if (brand?.over && isBrandClaim(claim)) flags.push(`Over the ${stateName(claim.details?.state)} brand budget ${periodNoun(brand.period)} by ${formatMoney(brand.usedCents - brand.amountCents)}`);
   return flags;
 }

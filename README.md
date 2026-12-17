@@ -33,8 +33,14 @@ one Postgres database on Render.
   season, travel meals over $80/$100 a day, account support over $75/$150 a
   person, anything over $500 without approval, and no itemized receipt over
   $25. They can still add it; the admin sees the warnings.
-- **Budgets:** what's used, what's not approved yet and what's left, usually
-  for the year. They're warned when a line goes over.
+- **Budgets:** what's used, what's not approved yet and what's left of their
+  own T&E budget, usually for the year. They're warned when a line goes over.
+- **State brand budgets:** pouring our brand in an account (rounds of our
+  cocktail, a bottle for a staff tasting, featured-drink nights) goes under
+  **Brand Pull-Through**, with the state and the account. It comes out of
+  that state's brand budget, not their T&E, and they see what's left in each
+  of their states. Menus, POS and sponsorships aren't paid by reps, so they
+  aren't here.
 - Follow each expense to approved and paid, and fix and resubmit one that's
   declined.
 
@@ -58,8 +64,8 @@ and for getting back in.
   emailed to the employee.
 - **To pay:** approved claims totalled per person. Mark them paid with a
   payment reference, and download a CSV for payroll.
-- **Spending:** spending by person and by category for any period, with each
-  person's budget.
+- **Spending:** T&E by person, brand pull-through by state, and spending by
+  category, for any period, beside each person's and each state's budget.
 - **All claims:** search, filter and download as CSV.
 - **Team & budgets:** one editable table, a row per person: type a name,
   email, budget and period straight in, press **+ Add row** for someone new,
@@ -71,7 +77,12 @@ and for getting back in.
       Jane Smith, jane@tropicaldistillery.com, 6000, yearly
       luis@tropicaldistillery.com, 1500, quarterly
 
-  A budget with no period is for the year.
+  A budget with no period is for the year. **States** on a row are the state
+  brand budgets that person can charge (FL, GA); empty means any state with a
+  budget.
+- **State brand budgets** (under the team table): a brand budget for each
+  state, for the year (or month or quarter), with what the team has used.
+  Taking a state out stops new lines there; its expenses stay.
 - **QuickBooks:** connect QuickBooks Online and choose which expense account
   each category is coded to. See below.
 
