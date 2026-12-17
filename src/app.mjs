@@ -32,6 +32,7 @@ import {
   readClaimInput,
   spendingReport,
 } from "./expenses.mjs";
+import { createQuickBooks } from "./quickbooks.mjs";
 import { EXTENSION, MAX_RECEIPT_BYTES, RECEIPT_ID_RE, newReceiptId, receiptType } from "./receipts.mjs";
 import {
   INVITE_GONE,
@@ -55,6 +56,7 @@ import {
 } from "./team.mjs";
 import { STATUSES, budgetStatus } from "../public/assets/shared.js";
 import { ValidationError, cleanLine, isIsoDate, isValidEmail, normalizeEmail, todayIn } from "./validation.mjs";
+import { randomBytes } from "node:crypto";
 
 const MAX_BODY_BYTES = 256 * 1024;
 
@@ -188,6 +190,11 @@ export async function createApp({ store, config, notify = () => {}, mailer = nul
   const uploadThrottle = config.uploadThrottle ?? createThrottle({ max: 60, windowMs: 60 * 60 * 1000 });
 
   const today = () => todayIn(timeZone, clock());
+
+  // QuickBooks sync, on when QBO_CLIENT_ID and QBO_CLIENT_SECRET are set.
+  const qbo = createQuickBooks({ ...(config.quickbooks ?? {}), store, timeZone, clock });
+  const QBO_STATE_COOKIE = "tde_qbo";
+  qbo.syncSoon();
 
   function signInBlocked(address) {
     return throttle.blocked(address) || globalThrottle.blocked("*");
@@ -560,7 +567,7 @@ export async function createApp({ store, config, notify = () => {}, mailer = nul
     ["GET", "/api/admin/claims", "admin", async ({ res, url }) => {
       const db = await store.read();
       const now = today();
-      sendJson(res, 200, { ok: true, today: now, claims: adminClaims(db, url).reverse().map((c) => adminView(c, db, { today: now })) });
+      sendJson(res, 200, { ok: true, today: now, claims: adminClaims(db, url).reverse().map((c) => ({ ...adminView(c, db, { today: now }), qbo: qbo.claimView(c, db) })) });
     }],
 
     ["GET", "/api/admin/claims.csv", "admin", async ({ res, url }) => {
@@ -579,6 +586,7 @@ export async function createApp({ store, config, notify = () => {}, mailer = nul
       const at = clock().toISOString();
       const changed = await store.mutate((db) => decideClaims(db, body.ids, String(body.status ?? ""), { note: body.note, by: admin.name, at }));
       for (const claim of changed) if (claim.status !== "submitted") notify(`claim.${claim.status}`, claim);
+      qbo.syncSoon(changed.map((c) => c.id));
       sendJson(res, 200, { ok: true, changed: changed.length });
     }],
 
@@ -588,6 +596,7 @@ export async function createApp({ store, config, notify = () => {}, mailer = nul
       const at = clock().toISOString();
       const paid = await store.mutate((db) => payClaims(db, body.ids, { reference: body.reference, by: admin.name, at }));
       for (const claim of paid) notify("claim.paid", claim);
+      qbo.syncSoon(paid.map((c) => c.id));
       sendJson(res, 200, { ok: true, paid: paid.length, totalCents: paid.reduce((n, c) => n + c.amountCents, 0) });
     }],
 
@@ -657,6 +666,84 @@ export async function createApp({ store, config, notify = () => {}, mailer = nul
       sendJson(res, 200, { ok: true, code: person.code ?? null, hasPassword: Boolean(person.passwordHash) });
     }],
 
+    // QuickBooks
+    ["GET", "/api/admin/quickbooks", "admin", async ({ res, url }) => {
+      const db = await store.read();
+      const status = qbo.statusOf(db);
+      let accounts = null;
+      let accountsError = "";
+      if (url.searchParams.get("accounts") === "1" && status.connected && !status.broken) {
+        try {
+          accounts = await qbo.listAccounts();
+        } catch (error) {
+          accountsError = error.message;
+        }
+      }
+      sendJson(res, 200, { ok: true, ...status, accounts, accountsError });
+    }],
+
+    ["POST", "/api/admin/quickbooks/connect", "admin", async ({ req, res }) => {
+      if (!qbo.configured) throw new ValidationError("Set QBO_CLIENT_ID and QBO_CLIENT_SECRET first. See the README.", {}, 409);
+      const nonce = randomBytes(18).toString("base64url");
+      const redirectUri = `${siteUrl(req)}/api/admin/quickbooks/callback`;
+      const token = signSession(secret, { role: "qbo-state", nonce, redirectUri, exp: Date.now() + 10 * 60 * 1000 });
+      sendJson(res, 200, { ok: true, url: qbo.authorizeUrl({ state: nonce, redirectUri }), redirectUri }, {
+        "Set-Cookie": sessionCookie(QBO_STATE_COOKIE, token, { maxAgeSeconds: 600, secure: secureCookies(req) }),
+      });
+    }],
+
+    // Where QuickBooks sends the admin back after they allow the connection.
+    ["GET", "/api/admin/quickbooks/callback", "admin-page", async ({ req, res, url, admin }) => {
+      const back = (params) => send(res, 302, "", {
+        Location: `/admin?${new URLSearchParams(params)}#quickbooks`,
+        "Cache-Control": "no-store",
+        "Set-Cookie": clearedCookie(QBO_STATE_COOKIE, { secure: secureCookies(req) }),
+      });
+      if (!admin) return back({ qbo_error: "Sign in to the admin console, then connect QuickBooks again." });
+      const saved = verifySession(secret, parseCookies(req.headers.cookie)[QBO_STATE_COOKIE]);
+      const state = url.searchParams.get("state") ?? "";
+      if (!saved || saved.role !== "qbo-state" || !safeEqual(state, saved.nonce)) {
+        return back({ qbo_error: "That QuickBooks sign-in expired or didn't start here. Try connecting again." });
+      }
+      if (url.searchParams.get("error")) return back({ qbo_error: "QuickBooks wasn't connected." });
+      try {
+        await qbo.connect({ code: url.searchParams.get("code") ?? "", realmId: url.searchParams.get("realmId") ?? "", redirectUri: saved.redirectUri, by: admin.name });
+      } catch (error) {
+        return back({ qbo_error: error.message });
+      }
+      qbo.syncSoon();
+      return back({ qbo: "connected" });
+    }],
+
+    ["POST", "/api/admin/quickbooks/disconnect", "admin", async ({ res }) => {
+      await qbo.disconnect();
+      sendJson(res, 200, { ok: true });
+    }],
+
+    // { accounts: { category: accountId }, payFrom, syncFrom }
+    ["PUT", "/api/admin/quickbooks/settings", "admin", async ({ req, res }) => {
+      const body = await readJson(req);
+      try {
+        await qbo.saveSettings({ accounts: body.accounts, payFrom: body.payFrom || null, syncFrom: String(body.syncFrom ?? "") });
+      } catch (error) {
+        throw new ValidationError(error.message, {}, error.code === "bad-account" ? 400 : 502);
+      }
+      qbo.syncSoon();
+      sendJson(res, 200, { ok: true, ...qbo.statusOf(await store.read()) });
+    }],
+
+    // Try again now: these claims ({ ids }) or everything that needs it.
+    ["POST", "/api/admin/quickbooks/sync", "admin", async ({ req, res }) => {
+      const body = await readJson(req);
+      const ids = Array.isArray(body.ids) ? body.ids.slice(0, 500).map(String) : null;
+      // Clear the old errors so they're tried again, not skipped.
+      await store.mutate((db) => {
+        for (const claim of db.claims) if ((!ids || ids.includes(claim.id)) && claim.qbo?.error) claim.qbo.error = "";
+      });
+      await Promise.race([qbo.syncSoon(ids), delay(8000)]);
+      sendJson(res, 200, { ok: true, ...qbo.statusOf(await store.read()) });
+    }],
+
     // Budgets from a spreadsheet: { text, period, addMissing, invite }
     ["POST", "/api/admin/budgets", "admin", async ({ req, res, admin }) => {
       const body = await readJson(req);
@@ -712,6 +799,8 @@ export async function createApp({ store, config, notify = () => {}, mailer = nul
     if (route.access === "team") {
       ctx.user = await teamUser(req);
       if (!ctx.user) return sendJson(res, 401, { ok: false, error: "Your session has ended. Sign in again." });
+    } else if (route.access === "admin-page") {
+      ctx.admin = adminUser(req);
     } else if (route.access === "admin" || route.access === "admin-signin") {
       if (!adminPassword) return sendJson(res, 404, { ok: false, error: "The admin console is off. Set ADMIN_PASSWORD to turn it on." });
       if (route.access === "admin") {
@@ -768,7 +857,7 @@ export async function createApp({ store, config, notify = () => {}, mailer = nul
     return serveFile(req, res, path.join(publicDir, page.file));
   }
 
-  return async function handler(req, res) {
+  const handler = async function handler(req, res) {
     let url;
     try {
       url = new URL(req.url, "http://localhost");
@@ -795,4 +884,6 @@ export async function createApp({ store, config, notify = () => {}, mailer = nul
       return sendJson(res, 500, { ok: false, error: "Something went wrong on our side. Try again in a moment." });
     }
   };
+  handler.quickbooks = qbo;
+  return handler;
 }

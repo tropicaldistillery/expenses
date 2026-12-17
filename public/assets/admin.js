@@ -32,6 +32,7 @@ const state = {
   selected: { review: new Set(), pay: new Set() },
   all: { status: "", person: "", from: "", to: "", q: "" },
   spending: { range: "month", from: "", to: "" },
+  qbo: null,
 };
 
 const drawer = createDrawer($("#claim-drawer"));
@@ -94,7 +95,8 @@ $("[data-admin-sign-out]").addEventListener("click", async () => {
 /* ------------------------------------------------------------------ load */
 
 async function load() {
-  const [claims, team] = await Promise.all([adminApi("/api/admin/claims"), adminApi("/api/admin/team")]);
+  const [claims, team, qbo] = await Promise.all([adminApi("/api/admin/claims"), adminApi("/api/admin/team"), adminApi("/api/admin/quickbooks")]);
+  state.qbo = qbo;
   state.claims = claims.claims;
   state.today = claims.today;
   state.people = team.people;
@@ -112,6 +114,10 @@ async function start() {
   $("#admin-chip").hidden = false;
   $("#admin-signin").hidden = true;
   $("#admin-app").hidden = false;
+  const params = new URLSearchParams(location.search);
+  if (params.get("qbo") === "connected") toast("QuickBooks is connected. Check the coding below, then save.", { timeout: 8000 });
+  if (params.get("qbo_error")) toast(params.get("qbo_error"), { tone: "error", timeout: 10000 });
+  if (params.has("qbo") || params.has("qbo_error")) history.replaceState(null, "", `/admin${location.hash}`);
   const fromHash = location.hash.slice(1);
   if ($$(".tab").some((t) => t.dataset.tab === fromHash)) state.tab = fromHash;
   await load();
@@ -139,7 +145,9 @@ function render() {
   const toPay = state.claims.filter((c) => c.status === "approved").length;
   $("#tab-review").textContent = waiting ? `To approve (${waiting})` : "To approve";
   $("#tab-pay").textContent = toPay ? `To pay (${toPay})` : "To pay";
-  ({ review: renderReview, pay: renderPay, spending: renderSpending, all: renderAll, team: renderTeam })[state.tab]();
+  const qbIssues = state.qbo?.connected ? state.qbo.problems.length + (state.qbo.broken ? 1 : 0) : 0;
+  $("#tab-quickbooks").textContent = qbIssues ? `QuickBooks (${qbIssues} to fix)` : "QuickBooks";
+  ({ review: renderReview, pay: renderPay, spending: renderSpending, all: renderAll, team: renderTeam, quickbooks: renderQuickBooks })[state.tab]();
 }
 
 /* ---------------------------------------------------------------- helpers */
@@ -648,6 +656,7 @@ function openClaim(id) {
           el("p", { class: "fine" }, el("a", { href: `${receiptUrl}?download=1`, text: "Download receipt" })),
         ]
       : el("p", { class: "muted", text: "No receipt attached." }),
+    qboSection(claim),
     el("h3", { text: "History" }),
     el(
       "ul",
@@ -668,6 +677,210 @@ function openClaim(id) {
     next.includes("submitted") ? act("Reopen", () => decide([claim.id], "submitted"), "btn-secondary") : null
   );
   drawer.open();
+}
+
+/* ------------------------------------------------------------ QuickBooks */
+
+function qboSection(claim) {
+  const q = claim.qbo;
+  if (!q) return null;
+  const link = (url, text) => el("a", { href: url, target: "_blank", rel: "noopener", text });
+  const lines = [];
+  if (q.error) lines.push(el("p", { class: "claim-note declined" }, `Not synced: ${q.error} `, el("button", { type: "button", class: "link-button", text: "Try again", onclick: () => retryQbo([claim.id]) })));
+  else if (q.pending) lines.push(el("p", { class: "muted", text: "Syncing with QuickBooks…" }));
+  if (q.billUrl) lines.push(el("p", {}, link(q.billUrl, "Bill in QuickBooks"), q.receiptAttached ? " · receipt attached" : ""));
+  if (q.paymentUrl) lines.push(el("p", {}, link(q.paymentUrl, "Bill payment in QuickBooks")));
+  if (q.noPaymentAccount) lines.push(el("p", { class: "muted", text: "Payment not recorded in QuickBooks: no pay-from account is chosen in the QuickBooks tab." }));
+  if (q.notSent) lines.push(el("p", { class: "muted", text: "Not sent to QuickBooks: it was approved before the date sync starts from (QuickBooks tab)." }));
+  if (!lines.length) lines.push(el("p", { class: "muted", text: "Goes to QuickBooks as a bill once it's approved." }));
+  return [el("h3", { text: "QuickBooks" }), lines];
+}
+
+async function retryQbo(ids = null) {
+  try {
+    const status = await adminApi("/api/admin/quickbooks/sync", { method: "POST", body: ids ? { ids } : {} });
+    toast(status.problems.length ? `${plural(status.problems.length, "claim")} still can't sync. See the QuickBooks tab.` : "QuickBooks is up to date.", { tone: status.problems.length ? "error" : "info" });
+    drawer.close();
+    await load();
+  } catch (error) {
+    toast(error.message, { tone: "error" });
+  }
+}
+
+async function connectQbo() {
+  try {
+    const { url } = await adminApi("/api/admin/quickbooks/connect", { method: "POST", body: {} });
+    location.href = url;
+  } catch (error) {
+    toast(error.message, { tone: "error", timeout: 8000 });
+  }
+}
+
+async function renderQuickBooks() {
+  const panel = $("#panel-quickbooks");
+  const q = state.qbo;
+  if (!q) return clear(panel, el("div", { class: "card skeleton claim-skel" }));
+
+  if (!q.configured) {
+    return clear(
+      panel,
+      el(
+        "div",
+        { class: "card card-pad stack" },
+        el("h2", { text: "Connect QuickBooks" }),
+        el("p", { text: "Approved claims can go to QuickBooks Online as bills, coded to the account you choose for each category, with the receipt attached. Paid claims are recorded as bill payments." }),
+        el("p", { class: "muted", text: "To turn it on, add the QBO_CLIENT_ID and QBO_CLIENT_SECRET settings from your Intuit developer app on the server (Render → Environment). The README explains the steps." })
+      )
+    );
+  }
+
+  if (!q.connected || q.broken) {
+    return clear(
+      panel,
+      el(
+        "div",
+        { class: "card card-pad stack" },
+        el("h2", { text: q.broken ? "Reconnect QuickBooks" : "Connect QuickBooks" }),
+        q.broken ? el("p", { class: "claim-note declined", text: q.broken }) : null,
+        el("p", { text: "You'll sign in to QuickBooks and choose the company. After that, approved claims become bills to the employee, coded to the account you pick for each category, with the receipt attached." }),
+        q.environment === "sandbox" ? el("p", { class: "flag", text: "Sandbox: test company only" }) : null,
+        el("div", {}, el("button", { type: "button", class: "btn", text: q.broken ? "Reconnect QuickBooks" : "Connect to QuickBooks", onclick: connectQbo }))
+      )
+    );
+  }
+
+  clear(panel, el("div", { class: "card skeleton claim-skel" }));
+  let full;
+  try {
+    full = await adminApi("/api/admin/quickbooks?accounts=1");
+  } catch (error) {
+    return clear(panel, empty("We couldn't reach QuickBooks", error.message));
+  }
+  if (state.tab !== "quickbooks") return;
+  state.qbo = full;
+  const accounts = full.accounts;
+  const settings = full.settings;
+
+  const header = el(
+    "div",
+    { class: "card card-pad" },
+    el("div", { class: "toolbar" },
+      el("div", {},
+        el("h2", { text: `Connected to ${full.companyName || "QuickBooks"}` }),
+        el("p", { class: "fine", text: `${full.environment === "sandbox" ? "Sandbox · " : ""}Connected ${formatDate(full.connectedAt)}${full.connectedBy ? ` by ${full.connectedBy}` : ""}` })
+      ),
+      el("button", {
+        type: "button",
+        class: "btn btn-secondary btn-sm",
+        text: "Disconnect",
+        onclick: async () => {
+          const ok = await confirmDialog({ title: "Disconnect QuickBooks?", body: "Nothing more is sent to QuickBooks. Bills already there stay there.", confirmLabel: "Disconnect", danger: true });
+          if (!ok) return;
+          await adminApi("/api/admin/quickbooks/disconnect", { method: "POST", body: {} });
+          toast("QuickBooks disconnected.");
+          await load();
+        },
+      })
+    ),
+    el("p", { class: "muted", text: "Each approved claim becomes a bill to the employee (set up as a vendor in QuickBooks), dated the day of the expense and numbered with the claim number, with the receipt attached. Marking it paid records a bill payment. Declining or reopening an approved claim takes its bill back out." })
+  );
+
+  const status = el(
+    "div",
+    { class: "card card-pad stack" },
+    el("h2", { text: "Sync" }),
+    full.problems.length
+      ? [
+          el("p", { class: "field-error", text: `${plural(full.problems.length, "claim")} couldn't be sent:` }),
+          el("ul", { class: "history" }, full.problems.map((p) => el("li", {}, el("button", { type: "button", class: "link-button", text: p.number, onclick: () => openClaim(p.id) }), ` · ${p.name} · ${formatMoney(p.amountCents)} · ${p.error}`))),
+        ]
+      : el("p", { text: full.pending ? `${plural(full.pending, "claim")} waiting to sync.` : "Everything approved since sync started is in QuickBooks." }),
+    full.notSent ? el("p", { class: "muted", text: `${plural(full.notSent, "approved claim")} from before ${formatCalendarDate(settings.syncFrom)} ${full.notSent === 1 ? "isn't" : "aren't"} sent, so nothing already in your books is doubled. Move the date below to send ${full.notSent === 1 ? "it" : "them"}.` }) : null,
+    el("div", {}, el("button", { type: "button", class: "btn btn-secondary btn-sm", text: "Sync now", onclick: () => retryQbo(null) }))
+  );
+
+  if (!accounts) return clear(panel, header, status, empty("We couldn't load your QuickBooks accounts", full.accountsError || "Try again in a moment."));
+
+  const suggested = accounts.suggested;
+  const accountOptions = accounts.expense.map((a) => [a.id, a.name]);
+  const form = el(
+    "form",
+    { class: "card card-pad stack", novalidate: true },
+    el("h2", { text: "Coding" }),
+    el("p", { class: "muted", text: "Choose the expense account each category is coded to. Suggestions are marked; check them before you save." }),
+    el("div", { class: "form-alert", role: "alert", hidden: true }),
+    el(
+      "div",
+      { class: "card table-wrap" },
+      el(
+        "table",
+        { class: "table" },
+        el("thead", {}, el("tr", {}, el("th", { text: "Category" }), el("th", { text: "QuickBooks account" }))),
+        el(
+          "tbody",
+          {},
+          CATEGORIES.map((c) => {
+            const current = settings.accounts[c.id] ?? "";
+            const pick = current || suggested[c.id] || "";
+            return el(
+              "tr",
+              {},
+              el("td", {}, el("label", { for: `qbo-${c.id}`, text: c.label }), !current && suggested[c.id] ? el("div", { class: "fine", text: "Suggested" }) : null),
+              el("td", {}, el("select", { id: `qbo-${c.id}`, name: `account-${c.id}` }, options(accountOptions, { placeholder: "Choose an account…", selected: pick })))
+            );
+          })
+        )
+      )
+    ),
+    el(
+      "div",
+      { class: "form-grid" },
+      el(
+        "div",
+        { class: "field span-3" },
+        el("label", { for: "qbo-payfrom", text: "Pay reimbursements from" }),
+        el("select", { id: "qbo-payfrom", name: "payFrom" }, options(accounts.payFrom.map((a) => [a.id, `${a.name} (${a.type})`]), { placeholder: "Don't record payments in QuickBooks", selected: settings.payFrom ?? "" })),
+        el("p", { class: "hint", text: "Marking a claim paid records a bill payment from this account. Leave it off if payroll records the payments." })
+      ),
+      el(
+        "div",
+        { class: "field span-3" },
+        el("label", { for: "qbo-syncfrom", text: "Send claims approved from" }),
+        el("input", { id: "qbo-syncfrom", name: "syncFrom", type: "date", value: settings.syncFrom }),
+        el("p", { class: "hint", text: "Claims approved before this date are left out, so nothing you've already entered is doubled." })
+      )
+    ),
+    el("div", {}, el("button", { type: "submit", class: "btn", text: "Save" }))
+  );
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const alertBox = $(".form-alert", form);
+    setAlert(alertBox, "");
+    const chosen = {};
+    for (const c of CATEGORIES) {
+      const value = form.elements[`account-${c.id}`].value;
+      if (value) chosen[c.id] = value;
+    }
+    const missing = CATEGORIES.filter((c) => !chosen[c.id]);
+    if (missing.length) {
+      const ok = await confirmDialog({
+        title: "Some categories have no account",
+        body: `Claims in ${missing.map((c) => c.label).join(", ")} won't sync until you choose one. Save anyway?`,
+        confirmLabel: "Save",
+        cancelLabel: "Go back",
+      });
+      if (!ok) return;
+    }
+    try {
+      await adminApi("/api/admin/quickbooks/settings", { method: "PUT", body: { accounts: chosen, payFrom: form.elements.payFrom.value || null, syncFrom: form.elements.syncFrom.value } });
+      toast("Saved. Waiting claims are syncing now.");
+      await load();
+    } catch (error) {
+      setAlert(alertBox, error.message);
+    }
+  });
+
+  clear(panel, header, status, form);
 }
 
 /* ------------------------------------------------------------------ team */

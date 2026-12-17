@@ -36,6 +36,46 @@ one Postgres database on Render.
 
       Jane Smith, jane@tropicaldistillery.com, 500, monthly
       luis@tropicaldistillery.com, 1500, quarterly
+- **QuickBooks:** connect QuickBooks Online and choose which expense account
+  each category is coded to. See below.
+
+## QuickBooks
+
+Once it's connected, approved claims go to QuickBooks Online by themselves:
+
+- **Approved** → a bill to the employee, set up as a vendor (matched by
+  email, or made for them). It's dated the day of the expense, numbered with
+  the claim number (`EX-1001`), coded to the account chosen for its category,
+  and has the receipt attached.
+- **Paid** → a bill payment from the account you choose under "Pay
+  reimbursements from". Leave that off if payroll records the payments.
+- **Declined, reopened or changed** → the bill is taken out, or replaced.
+- Claims approved before "Send claims approved from" are left out, so
+  nothing you've already entered by hand is doubled. It starts as the day
+  you connect.
+
+If something can't sync (say, a category with no account), it shows in the
+QuickBooks tab and on the claim, with **Sync now** to retry once it's fixed.
+Nothing in the app waits on QuickBooks.
+
+To set it up:
+
+1. Sign in at [developer.intuit.com](https://developer.intuit.com) with your
+   QuickBooks login and create an app with the **Accounting** scope.
+2. Under the app's **Keys & credentials**, add this redirect URI (for both
+   Development and Production):
+   `https://expenses.tropicaldistillery.com/api/admin/quickbooks/callback`,
+   using your own `PUBLIC_URL` if it's different.
+3. In Render, set `QBO_CLIENT_ID` and `QBO_CLIENT_SECRET` to the app's
+   **Production** keys, and `PUBLIC_URL`. Intuit asks a few questions about
+   the app before it gives Production keys. To try it on Intuit's sandbox
+   company first, use the Development keys and set
+   `QBO_ENVIRONMENT=sandbox`.
+4. In the admin console open **QuickBooks → Connect to QuickBooks**, sign in
+   and choose the company, then check the coding and save.
+
+The QuickBooks sign-in tokens are stored encrypted with a key made from
+`QBO_CLIENT_SECRET`. If you change the secret, connect again.
 
 ## Sign-in
 
@@ -67,7 +107,8 @@ Without `DATABASE_URL`, data and receipts are kept in `./data`.
      `EXPENSE_EMAIL_TO` (who gets new-claim alerts) to turn on emails.
      You can reuse the merch store's Resend key.
    - `PUBLIC_URL`, e.g. `https://expenses.tropicaldistillery.com`, so links
-     in emails work.
+     in emails work. QuickBooks needs it too.
+   - `QBO_CLIENT_ID`, `QBO_CLIENT_SECRET` to turn on QuickBooks (see above).
 4. To use your own domain, add it under the service's **Settings → Custom
    Domains** and add the CNAME record Render shows you.
 

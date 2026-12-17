@@ -123,6 +123,8 @@ export function editOwnClaim(db, person, id, input, { at, receipt }) {
     updatedAt: at,
   });
   if (receipt !== undefined) claim.receipt = receipt;
+  // Its bill in QuickBooks, if still there, is made again from the new details.
+  if (claim.qbo?.billId) claim.qbo.replace = true;
   const resubmitted = claim.status === "declined";
   if (resubmitted) {
     claim.status = "submitted";
@@ -137,6 +139,9 @@ export function deleteOwnClaim(db, person, id) {
   const claim = ownClaim(db, person, id);
   if (!EDITABLE.includes(claim.status)) {
     throw new ValidationError("Only claims still waiting for approval, or declined, can be withdrawn.", {}, 409);
+  }
+  if (claim.qbo?.billId) {
+    throw new ValidationError("This claim is still being taken back out of QuickBooks. Try again in a minute.", {}, 409);
   }
   db.claims.splice(db.claims.indexOf(claim), 1);
   return claim;

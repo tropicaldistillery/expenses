@@ -16,7 +16,11 @@
  *   EXPENSE_EMAIL_FROM  the address emails come from, on a domain verified in Resend,
  *                       e.g. "Tropical Distillery Expenses <expenses@tropicaldistillery.com>"
  *   EXPENSE_EMAIL_TO    comma-separated approver addresses that get new-claim alerts
- *   PUBLIC_URL          optional, this site's address, used for links in emails
+ *   QBO_CLIENT_ID       optional, with QBO_CLIENT_SECRET: an Intuit developer app's keys,
+ *   QBO_CLIENT_SECRET   to send approved claims to QuickBooks Online as bills
+ *   QBO_ENVIRONMENT     production (default) | sandbox
+ *   PUBLIC_URL          optional, this site's address, used for links in emails and as
+ *                       the QuickBooks redirect (PUBLIC_URL/api/admin/quickbooks/callback)
  *   SESSION_SECRET      optional; by default a secret is generated and kept with the data
  *   CLAIM_PREFIX        claim number prefix (default EX → EX-1001)
  *   TIMEZONE            where "today" is (default America/New_York)
@@ -75,7 +79,16 @@ const config = {
   cookieSecure,
   publicDir: path.join(ROOT, "public"),
   publicUrl: env.PUBLIC_URL || "",
+  quickbooks: {
+    clientId: (env.QBO_CLIENT_ID || "").trim(),
+    clientSecret: (env.QBO_CLIENT_SECRET || "").trim(),
+    environment: (env.QBO_ENVIRONMENT || "production").trim().toLowerCase(),
+  },
 };
+if (!["production", "sandbox"].includes(config.quickbooks.environment)) fail("QBO_ENVIRONMENT must be production or sandbox.");
+if (Boolean(config.quickbooks.clientId) !== Boolean(config.quickbooks.clientSecret)) {
+  console.warn("[config] QuickBooks is off: set both QBO_CLIENT_ID and QBO_CLIENT_SECRET.");
+}
 
 const port = Number(env.PORT || 4200);
 const dataDir = env.DATA_DIR ? path.resolve(env.DATA_DIR) : path.join(ROOT, "data");
@@ -99,6 +112,8 @@ server.listen(port, () => {
   console.log(`Tropical Distillery expenses   http://localhost:${port}`);
   console.log(`Data                           ${store.kind} (${store.location})`);
   console.log(`Admin console                  ${config.adminPassword ? `http://localhost:${port}/admin` : "off"}`);
+  const qb = config.quickbooks;
+  console.log(`QuickBooks                     ${qb.clientId && qb.clientSecret ? `on (${qb.environment}; connect it in the admin console)` : "off (set QBO_CLIENT_ID and QBO_CLIENT_SECRET)"}`);
   console.log(`Emails                         ${emailsOn ? `on (Resend, alerts to ${emailTo.length} address${emailTo.length === 1 ? "" : "es"})` : "off (set RESEND_API_KEY and EXPENSE_EMAIL_FROM)"}`);
 });
 
