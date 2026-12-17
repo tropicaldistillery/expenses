@@ -406,6 +406,95 @@ export function removePerson(db, id) {
   return person;
 }
 
+/* ------------------------------------------------------------ the table */
+
+/**
+ * Save the team table from the admin console in one go: each row is
+ * { id?, name, email, budget: { amount, period } }. Rows with an id change
+ * that person; rows without one add someone; blank new rows are ignored.
+ * Every row is checked first, so either all of it is saved or none of it,
+ * with errors keyed "rows.<index>.<field>".
+ */
+export function saveTeamTable(db, rows, { by, at }) {
+  const team = ensureTeam(db);
+  if (!Array.isArray(rows)) throw new ValidationError("There's nothing to save.", {});
+  if (rows.length > MAX_PEOPLE) throw new ValidationError(`The team list holds at most ${MAX_PEOPLE} people.`, {});
+
+  const errors = {};
+  const plan = [];
+  const seen = new Map();
+  const listed = new Set(rows.map((row) => (row && typeof row === "object" && row.id ? String(row.id) : "")).filter(Boolean));
+
+  rows.forEach((row, i) => {
+    const src = row && typeof row === "object" ? row : {};
+    const id = src.id ? String(src.id) : null;
+    const name = cleanLine(src.name ?? "", 80);
+    const rawEmail = String(src.email ?? "").trim();
+    const budgetIn = src.budget && typeof src.budget === "object" ? src.budget : {};
+    const amount = String(budgetIn.amount ?? "").trim();
+    if (!id && !name && !rawEmail && !amount) return;
+
+    const person = id ? team.people.find((p) => p.id === id) : null;
+    const field = `rows.${i}`;
+    if (id && !person) {
+      errors[`${field}.email`] = "This person was removed elsewhere. Reload the page.";
+      return;
+    }
+
+    const email = normalizeEmail(rawEmail);
+    if (!rawEmail) errors[`${field}.email`] = "Add their email address.";
+    else if (!isValidEmail(email)) errors[`${field}.email`] = "Enter a valid email address.";
+    else if (seen.has(email)) errors[`${field}.email`] = `Row ${seen.get(email) + 1} has this email too.`;
+    else {
+      // Someone not in this table (added in another tab, say) with the same email.
+      const other = team.people.find((p) => p.email === email && p.id !== id && !listed.has(p.id));
+      if (other) errors[`${field}.email`] = `${other.name || email} already has this email.`;
+      seen.set(email, i);
+    }
+
+    const budget = readBudget({ amount, period: budgetIn.period }, errors, `${field}.budget`);
+    plan.push({ person, name, email, budget });
+  });
+
+  if (Object.keys(errors).length) throw new ValidationError("Some rows need attention.", errors);
+  const adding = plan.filter((p) => !p.person).length;
+  if (team.people.length + adding > MAX_PEOPLE) throw new ValidationError(`The team list holds at most ${MAX_PEOPLE} people.`, {});
+
+  const sameBudget = (a, b) => (!a && !b) || (a && b && a.amountCents === b.amountCents && a.period === b.period);
+  const taken = codesInUse(team);
+  const added = [];
+  const updated = [];
+  for (const { person, name, email, budget } of plan) {
+    if (person) {
+      let changed = false;
+      if (person.name !== name) {
+        person.name = name;
+        changed = true;
+      }
+      if (person.email !== email) {
+        person.email = email;
+        changed = true;
+      }
+      if (!sameBudget(person.budget, budget)) {
+        person.budget = budget ? { ...budget } : null;
+        person.budgetSetAt = at;
+        changed = true;
+      }
+      if (changed) updated.push(person);
+      continue;
+    }
+    const fresh = newPerson({ name: name || db.members?.[email]?.name || "", email }, taken, { by, at });
+    if (budget) {
+      fresh.budget = { ...budget };
+      fresh.budgetSetAt = at;
+    }
+    taken.add(fresh.code);
+    team.people.push(fresh);
+    added.push(fresh);
+  }
+  return { added, updated };
+}
+
 /* ---------------------------------------------------------------- sign-in */
 
 /**

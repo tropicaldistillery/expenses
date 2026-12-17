@@ -889,167 +889,343 @@ function periodSelect(name, selected = "month") {
   return el("select", { name, id: name }, options(BUDGET_PERIODS, { selected }));
 }
 
+// The team table being edited. It outlives re-renders (approving a claim
+// reloads everything), so typing isn't lost; null means "show what's saved".
+let teamDraft = null;
+let teamRowKey = 0;
+
+const blankRow = () => ({ key: ++teamRowKey, id: null, name: "", email: "", amount: "", period: "month" });
+
+function dollars(cents) {
+  return cents % 100 ? (cents / 100).toFixed(2) : String(cents / 100);
+}
+
+function savedRow(person) {
+  return {
+    key: ++teamRowKey,
+    id: person.id,
+    name: person.name || "",
+    email: person.email,
+    amount: person.budget ? dollars(person.budget.amountCents) : "",
+    period: person.budget?.period ?? "month",
+  };
+}
+
+function freshDraft() {
+  const rows = state.people.map(savedRow);
+  const blanks = state.people.length ? 1 : 3;
+  for (let i = 0; i < blanks; i += 1) rows.push(blankRow());
+  return rows;
+}
+
+const isBlank = (row) => !row.id && !row.name.trim() && !row.email.trim() && !row.amount.trim();
+
+/** How many rows differ from what's saved. */
+function teamChanges() {
+  if (!teamDraft) return 0;
+  const saved = new Map(state.people.map((p) => [p.id, savedRow(p)]));
+  let changes = 0;
+  for (const row of teamDraft) {
+    if (!row.id) {
+      if (!isBlank(row)) changes += 1;
+      continue;
+    }
+    const before = saved.get(row.id);
+    const budgetChanged = row.amount.trim() !== before.amount || (row.amount.trim() && row.period !== before.period);
+    if (!before || row.name.trim() !== before.name || row.email.trim().toLowerCase() !== before.email || budgetChanged) changes += 1;
+  }
+  return changes;
+}
+
+window.addEventListener("beforeunload", (event) => {
+  if (teamChanges()) event.preventDefault();
+});
+
+/* Pasting from a spreadsheet: tab-separated cells, or a CSV file. */
+
+function splitCsvLine(line) {
+  const cells = [];
+  let cell = "";
+  let quoted = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (quoted) {
+      if (ch === '"' && line[i + 1] === '"') {
+        cell += '"';
+        i += 1;
+      } else if (ch === '"') quoted = false;
+      else cell += ch;
+    } else if (ch === '"') quoted = true;
+    else if (ch === ",") {
+      cells.push(cell);
+      cell = "";
+    } else cell += ch;
+  }
+  cells.push(cell);
+  return cells;
+}
+
+const PERIOD_WORDS = { month: "month", monthly: "month", mo: "month", quarter: "quarter", quarterly: "quarter", qtr: "quarter", q: "quarter", year: "year", yearly: "year", annual: "year", annually: "year", yr: "year" };
+
+/** Rows of { name, email, amount, period } from pasted or uploaded text. */
+function parseTeamText(text) {
+  const rows = [];
+  for (const line of String(text).split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const cells = (line.includes("\t") ? line.split("\t") : splitCsvLine(line)).map((c) => c.trim());
+    let email = cells.find((c) => c.includes("@")) ?? "";
+    const amountCell = cells.find((c) => c !== email && /^\$?\s*\d[\d,]*(\.\d{1,2})?$/.test(c));
+    const periodCell = cells.find((c) => PERIOD_WORDS[c.toLowerCase()]);
+    let rest = cells.filter((c) => c && c !== email && c !== amountCell && c !== periodCell);
+    // A mistyped email ("jane.td.com") still goes in the Email box, where saving flags it.
+    if (!email && rest.length > 1 && !/\s/.test(rest[rest.length - 1])) email = rest.pop();
+    const name = rest.join(" ");
+    // A header row ("Name, Email, Budget") has no email address in it.
+    if (!email && !amountCell) continue;
+    rows.push({ name, email, amount: amountCell ? amountCell.replace(/[$,\s]/g, "") : "", period: periodCell ? PERIOD_WORDS[periodCell.toLowerCase()] : null });
+  }
+  return rows;
+}
+
+/**
+ * Put pasted rows into the table: someone already listed (same email) gets
+ * the new name and budget; anyone else fills the blank rows from `start` on.
+ */
+function mergeIntoDraft(rows, start = 0) {
+  let filled = 0;
+  let cursor = start;
+  for (const incoming of rows) {
+    const email = incoming.email.toLowerCase();
+    let row = email ? teamDraft.find((r) => r.email.trim().toLowerCase() === email) : null;
+    if (!row) {
+      while (cursor < teamDraft.length && !isBlank(teamDraft[cursor])) cursor += 1;
+      if (cursor >= teamDraft.length) teamDraft.push(blankRow());
+      row = teamDraft[cursor];
+      cursor += 1;
+    }
+    if (incoming.name) row.name = incoming.name;
+    if (incoming.email) row.email = incoming.email;
+    if (incoming.amount !== "") row.amount = incoming.amount;
+    if (incoming.period) row.period = incoming.period;
+    filled += 1;
+  }
+  if (!isBlank(teamDraft[teamDraft.length - 1])) teamDraft.push(blankRow());
+  return filled;
+}
+
 function renderTeam() {
   const panel = $("#panel-team");
+  if (!teamDraft || !teamChanges()) teamDraft = freshDraft();
+  const people = new Map(state.people.map((p) => [p.id, p]));
   const notSetUp = state.people.filter((p) => !p.hasPassword);
 
-  // Add people
-  const addForm = el(
-    "form",
-    { class: "card card-pad stack", novalidate: true },
-    el("h2", { text: "Add people" }),
-    el("p", { class: "muted", text: "One per line: an email, or a name and email (Jane Smith, jane@tropicaldistillery.com). Paste straight from a spreadsheet." }),
-    el("div", { class: "form-alert", role: "alert", hidden: true }),
-    el("div", { class: "field" }, el("label", { for: "entries", text: "People" }), el("textarea", { id: "entries", name: "entries", rows: "4" })),
-    el(
-      "div",
-      { class: "form-grid" },
-      el("div", { class: "field span-3" }, el("label", { for: "add-budget", text: "Budget for each (optional)" }), el("input", { id: "add-budget", name: "budget", type: "text", inputmode: "decimal", placeholder: "e.g. 500" })),
-      el("div", { class: "field span-3" }, el("label", { for: "add-period", text: "Per" }), periodSelect("add-period"))
-    ),
-    el("label", { class: "check" }, el("input", { type: "checkbox", name: "invite", checked: true }), state.emailOn ? " Email each of them an invite to create a password" : " Make invite links for them to create a password"),
-    el("div", {}, el("button", { type: "submit", class: "btn", text: "Add" }))
-  );
-  addForm.addEventListener("submit", async (event) => {
+  const alertBox = el("div", { class: "form-alert", role: "alert", hidden: true });
+  const saveButton = el("button", { type: "submit", class: "btn" });
+  const discardButton = el("button", {
+    type: "button",
+    class: "btn btn-secondary",
+    text: "Discard changes",
+    onclick: () => {
+      teamDraft = null;
+      renderTeam();
+    },
+  });
+  const inviteBox = el("input", { type: "checkbox", name: "invite", checked: true });
+  const refreshSave = () => {
+    const n = teamChanges();
+    saveButton.textContent = n ? `Save ${plural(n, "change")}` : "Saved";
+    saveButton.disabled = !n;
+    discardButton.hidden = !n;
+  };
+
+  const tbody = el("tbody", {});
+  const form = el("form", { class: "team-form", novalidate: true });
+
+  const onPaste = (index) => (event) => {
+    const text = event.clipboardData?.getData("text") ?? "";
+    if (!/[\t\n]/.test(text.trim())) return; // a single value: paste it as usual
     event.preventDefault();
-    const alertBox = $(".form-alert", addForm);
+    const rows = parseTeamText(text);
+    if (!rows.length) return toast("Nothing to paste: each row needs an email address.", { tone: "error" });
+    const n = mergeIntoDraft(rows, index);
+    drawRows();
+    refreshSave();
+    toast(`Pasted ${plural(n, "row")}. Check them, then save.`);
+  };
+
+  function cellInput(row, index, key, attrs) {
+    const input = el("input", { name: `rows.${index}.${key === "amount" ? "budget" : key}`, value: row[key], "aria-label": attrs.label, ...attrs.input });
+    input.addEventListener("input", () => {
+      row[key] = input.value;
+      // Typing into the last row opens a fresh one under it.
+      if (index === teamDraft.length - 1 && !isBlank(row)) {
+        teamDraft.push(blankRow());
+        tbody.append(rowFor(teamDraft[teamDraft.length - 1], teamDraft.length - 1));
+      }
+      refreshSave();
+    });
+    input.addEventListener("paste", onPaste(index));
+    return input;
+  }
+
+  function rowFor(row, index) {
+    const person = row.id ? people.get(row.id) : null;
+    const who = row.name || row.email || "this person";
+    const period = el("select", { name: `rows.${index}.budgetPeriod`, "aria-label": `Budget period for ${who}` }, options(BUDGET_PERIODS, { selected: row.period }));
+    period.addEventListener("change", () => {
+      row.period = period.value;
+      refreshSave();
+    });
+    return el(
+      "tr",
+      { class: person ? "" : "new-row" },
+      el("td", {}, cellInput(row, index, "name", { label: `Name, row ${index + 1}`, input: { type: "text", maxlength: "80", placeholder: person ? "" : "Name", autocomplete: "off" } })),
+      el("td", {}, cellInput(row, index, "email", { label: `Email, row ${index + 1}`, input: { type: "email", maxlength: "160", placeholder: person ? "" : "name@tropicaldistillery.com", autocomplete: "off", spellcheck: "false" } })),
+      el(
+        "td",
+        { class: "budget-cell" },
+        el("span", { class: "money-prefix", "aria-hidden": "true", text: "$" }),
+        cellInput(row, index, "amount", { label: `Budget for ${who}`, input: { type: "text", inputmode: "decimal", placeholder: "None", autocomplete: "off" } })
+      ),
+      el("td", {}, period),
+      el("td", { class: "small" }, person ? budgetCell(person.budgetStatus) : el("span", { class: "muted", text: "New" })),
+      el(
+        "td",
+        { class: "small" },
+        person ? (person.hasPassword ? "Password set" : person.invitedAt ? `Invited ${formatDate(person.invitedAt)}` : "Not invited yet") : el("span", { class: "muted", text: "Added when you save" })
+      ),
+      el(
+        "td",
+        { class: "num row-actions" },
+        person
+          ? [
+              el("button", { type: "button", class: "btn btn-secondary btn-sm", text: person.hasPassword ? "Reset password" : person.invitedAt ? "Resend invite" : "Invite", onclick: () => invite([person.id]) }),
+              " ",
+              el("button", { type: "button", class: "btn btn-secondary btn-sm", text: "More", "aria-label": `More for ${who}: code, remove`, onclick: () => editPerson(person) }),
+            ]
+          : el("button", {
+              type: "button",
+              class: "link-button",
+              text: "Remove row",
+              onclick: () => {
+                teamDraft.splice(teamDraft.indexOf(row), 1);
+                if (!teamDraft.length || !isBlank(teamDraft[teamDraft.length - 1])) teamDraft.push(blankRow());
+                drawRows();
+                refreshSave();
+              },
+            })
+      )
+    );
+  }
+
+  function drawRows() {
+    clear(tbody, teamDraft.map((row, i) => rowFor(row, i)));
+  }
+
+  const fileInput = el("input", {
+    type: "file",
+    accept: ".csv,.txt,.tsv,text/csv,text/plain",
+    hidden: true,
+    onchange: async (event) => {
+      const file = event.target.files?.[0];
+      event.target.value = "";
+      if (!file) return;
+      if (file.size > 200_000) return toast("That file is too large. Keep just the name, email and budget columns.", { tone: "error" });
+      const rows = parseTeamText(await file.text());
+      if (!rows.length) return toast("No rows with an email address in that file.", { tone: "error" });
+      const n = mergeIntoDraft(rows, teamDraft.findIndex(isBlank));
+      drawRows();
+      refreshSave();
+      toast(`Filled in ${plural(n, "row")} from ${file.name}. Check them, then save.`);
+    },
+  });
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
     setAlert(alertBox, "");
-    const amount = addForm.elements.budget.value.trim();
+    const rows = teamDraft.map((r) => ({ id: r.id, name: r.name, email: r.email, budget: { amount: r.amount, period: r.period } }));
+    saveButton.disabled = true;
     try {
-      const result = await adminApi("/api/admin/team", {
-        method: "POST",
-        body: { entries: addForm.elements.entries.value, budget: amount ? { amount, period: addForm.elements["add-period"].value } : null, invite: addForm.elements.invite.checked },
-      });
+      const result = await adminApi("/api/admin/team", { method: "PUT", body: { rows, invite: inviteBox.checked } });
       const notes = [];
       if (result.added.length) notes.push(`Added ${plural(result.added.length, "person", "people")}.`);
-      if (result.already.length) notes.push(`Already on the list: ${result.already.join(", ")}.`);
-      if (result.invalid.length) notes.push(`Not added (no valid email): ${result.invalid.join("; ")}.`);
-      toast(notes.join(" ") || "Nobody new to add.", { timeout: 8000 });
+      if (result.updated.length) notes.push(`Updated ${plural(result.updated.length, "person", "people")}.`);
+      toast(notes.join(" ") || "Saved.");
+      teamDraft = null;
       await load();
       if (result.invites.length) showInvites(result.invites, result.emailed);
     } catch (error) {
       setAlert(alertBox, error.message);
-      showFieldErrors(addForm, error.fieldErrors);
+      showFieldErrors(form, error.fieldErrors);
+      refreshSave();
     }
   });
 
-  // Load budgets
-  const budgetForm = el(
-    "form",
-    { class: "card card-pad stack", novalidate: true },
-    el("h2", { text: "Load budgets" }),
-    el("p", {
-      class: "muted",
-      text: "Paste rows from a spreadsheet, or choose a CSV file: an email and an amount on each line, and optionally a name and a period (monthly, quarterly or yearly). A header row is skipped. An amount of 0 takes a budget away.",
-    }),
-    el("pre", { class: "fine code-box", text: "Jane Smith, jane@tropicaldistillery.com, 500, monthly\nluis@tropicaldistillery.com, 1500, quarterly" }),
-    el("div", { class: "form-alert", role: "alert", hidden: true }),
-    el("div", { class: "field" }, el("label", { for: "budget-text", text: "Budgets" }), el("textarea", { id: "budget-text", name: "text", rows: "5" })),
+  drawRows();
+  refreshSave();
+
+  clear(
+    form,
+    alertBox,
     el(
       "div",
-      { class: "form-grid" },
+      { class: "card table-wrap team-table" },
       el(
-        "div",
-        { class: "field span-3" },
-        el("label", { for: "budget-file", text: "Or a CSV file" }),
-        el("input", {
-          id: "budget-file",
-          type: "file",
-          accept: ".csv,.txt,.tsv,text/csv,text/plain",
-          onchange: async (e) => {
-            const file = e.target.files?.[0];
-            if (!file) return;
-            if (file.size > 200_000) return toast("That file is too large. Save just the email and amount columns.", { tone: "error" });
-            budgetForm.elements.text.value = await file.text();
-          },
-        }),
-        el("p", { class: "hint", text: "From Excel or Google Sheets: File → Save as / Download → CSV." })
-      ),
-      el("div", { class: "field span-3" }, el("label", { for: "budget-period", text: "Period when a line doesn't say" }), periodSelect("budget-period"))
-    ),
-    el("label", { class: "check" }, el("input", { type: "checkbox", name: "addMissing" }), " Add anyone who isn't on the team list yet"),
-    el("label", { class: "check" }, el("input", { type: "checkbox", name: "invite" }), state.emailOn ? " …and email them an invite" : " …and make invite links for them"),
-    el("div", {}, el("button", { type: "submit", class: "btn", text: "Load budgets" })),
-    el("div", { class: "import-result", id: "import-result", "aria-live": "polite" })
-  );
-  budgetForm.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const alertBox = $(".form-alert", budgetForm);
-    setAlert(alertBox, "");
-    try {
-      const result = await adminApi("/api/admin/budgets", {
-        method: "POST",
-        body: {
-          text: budgetForm.elements.text.value,
-          period: budgetForm.elements["budget-period"].value,
-          addMissing: budgetForm.elements.addMissing.checked,
-          invite: budgetForm.elements.invite.checked,
-        },
-      });
-      await load();
-      const box = $("#import-result");
-      const line = (b) => `${b.name || b.email}: ${b.budget ? `${formatMoney(b.budget.amountCents)} ${labelFor(BUDGET_PERIODS, b.budget.period).toLowerCase()}` : "no budget"}`;
-      clear(
-        box,
-        el("strong", { text: `Set ${plural(result.updated.length + result.added.length, "budget")}.` }),
-        result.updated.length || result.added.length ? el("ul", {}, [...result.updated, ...result.added].map((b) => el("li", { text: line(b) }))) : null,
-        result.added.length ? el("p", { text: `Added to the team: ${result.added.map((b) => b.email).join(", ")}.` }) : null,
-        result.unknown.length ? el("p", { class: "field-error", text: `Not on the team list, so skipped: ${result.unknown.join(", ")}. Tick "Add anyone…" to add them.` }) : null,
-        result.invalid.length ? el("p", { class: "field-error", text: `Couldn't read: ${result.invalid.map((r) => `"${r.line}" (${r.problem})`).join("; ")}.` }) : null
-      );
-      if (result.invites.length) showInvites(result.invites, result.emailed);
-    } catch (error) {
-      setAlert(alertBox, error.message);
-    }
-  });
-
-  const table = state.people.length
-    ? el(
-        "div",
-        { class: "card table-wrap" },
+        "table",
+        { class: "table" },
         el(
-          "table",
-          { class: "table" },
-          el("thead", {}, el("tr", {}, el("th", { text: "Person" }), el("th", { text: "Sign-in" }), el("th", { text: "Budget" }), el("th", { text: "Last signed in" }), el("th", {}))),
+          "thead",
+          {},
           el(
-            "tbody",
+            "tr",
             {},
-            state.people.map((p) =>
-              el(
-                "tr",
-                {},
-                el("td", {}, el("strong", { text: p.name || "(no name)" }), el("div", { class: "fine", text: p.email })),
-                el(
-                  "td",
-                  { class: "small" },
-                  p.hasPassword ? "Password set" : p.invitedAt ? `Invited ${formatDate(p.invitedAt)}` : "Not invited yet"
-                ),
-                el("td", {}, budgetCell(p.budgetStatus)),
-                el("td", { class: "small", text: p.lastSignInAt ? formatDate(p.lastSignInAt) : "Never" }),
-                el(
-                  "td",
-                  { class: "num" },
-                  el("button", { type: "button", class: "btn btn-secondary btn-sm", text: "Edit", onclick: () => editPerson(p) }),
-                  " ",
-                  el("button", { type: "button", class: "btn btn-secondary btn-sm", text: p.hasPassword ? "Reset password" : p.invitedAt ? "Resend invite" : "Invite", onclick: () => invite([p.id]) })
-                )
-              )
-            )
+            el("th", { text: "Name" }),
+            el("th", { text: "Email" }),
+            el("th", { text: "Budget" }),
+            el("th", { text: "Per" }),
+            el("th", { text: "Used" }),
+            el("th", { text: "Sign-in" }),
+            el("th", {}, el("span", { class: "sr-only", text: "Actions" }))
           )
-        )
+        ),
+        tbody
       )
-    : empty("Nobody on the team list yet", "Add people above, then they can sign in.");
+    ),
+    el(
+      "div",
+      { class: "team-actions" },
+      el("button", {
+        type: "button",
+        class: "btn btn-secondary btn-sm",
+        text: "+ Add row",
+        onclick: () => {
+          teamDraft.push(blankRow());
+          drawRows();
+          $(`[name="rows.${teamDraft.length - 1}.name"]`, form)?.focus();
+        },
+      }),
+      el("label", { class: "check" }, inviteBox, state.emailOn ? " Email new people an invite to create a password" : " Make invite links for new people"),
+      el("span", { class: "spacer" }),
+      discardButton,
+      saveButton
+    )
+  );
 
   clear(
     panel,
-    el("div", { class: "form-grid" }, el("div", { class: "span-3" }, addForm), el("div", { class: "span-3" }, budgetForm)),
     el(
       "div",
       { class: "toolbar" },
-      el("h2", { text: `Team (${state.people.length})` }),
-      notSetUp.length ? el("button", { type: "button", class: "btn btn-secondary btn-sm", text: `Invite everyone without a password (${notSetUp.length})`, onclick: () => invite(null) }) : null
+      el("div", {}, el("h2", { text: `Team & budgets (${state.people.length})` }), el("p", { class: "muted small", text: "Type straight into the table, or paste rows from a spreadsheet (name, email, budget, period). Leave Budget empty for no budget." })),
+      el(
+        "div",
+        { class: "toolbar-actions" },
+        el("button", { type: "button", class: "btn btn-secondary btn-sm", text: "Import CSV", onclick: () => fileInput.click() }),
+        fileInput,
+        notSetUp.length ? el("button", { type: "button", class: "btn btn-secondary btn-sm", text: `Invite everyone without a password (${notSetUp.length})`, onclick: () => invite(null) }) : null
+      )
     ),
-    table
+    form
   );
 }
 

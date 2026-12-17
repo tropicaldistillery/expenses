@@ -39,6 +39,7 @@ import {
   MAX_PEOPLE,
   acceptInvite,
   addPeople,
+  saveTeamTable,
   adminPerson,
   applyBudgets,
   credentialOf,
@@ -626,6 +627,21 @@ export async function createApp({ store, config, notify = () => {}, mailer = nul
         added: result.added.map(({ id, name, email, code }) => ({ id, name, email, code })),
         already: result.already,
         invalid: result.invalid,
+        invites,
+        emailed: Boolean(mailer?.enabled),
+      });
+    }],
+
+    // The whole team table at once: { rows: [{ id?, name, email, budget }], invite }
+    ["PUT", "/api/admin/team", "admin", async ({ req, res, admin }) => {
+      const body = await readJson(req);
+      const result = await store.mutate((db) => saveTeamTable(db, body.rows, { by: admin.name, at: clock().toISOString() }));
+      accessChanged();
+      const invites = body.invite === true && result.added.length ? await sendInvites(req, result.added.map((p) => p.id), admin.name) : [];
+      sendJson(res, 200, {
+        ok: true,
+        added: result.added.map(({ id, name, email }) => ({ id, name, email })),
+        updated: result.updated.map(({ id, name, email }) => ({ id, name, email })),
         invites,
         emailed: Boolean(mailer?.enabled),
       });

@@ -4802,3 +4802,82 @@ iframe.receipt-view {
   border-radius: 22px;
   margin-bottom: 16px;
 }
+
+/* ------------------------------------------------------------ team table */
+
+.toolbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.team-table {
+  /* keeps the hidden "Actions" header inside the scroll area on phones */
+  position: relative;
+}
+.team-table td {
+  vertical-align: top;
+  padding-top: 8px;
+  padding-bottom: 8px;
+}
+.team-table input[type="text"],
+.team-table input[type="email"],
+.team-table select {
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  font-size: 0.95rem;
+  border-radius: 10px;
+}
+.team-table th:nth-child(1),
+.team-table td:nth-child(1) {
+  min-width: 150px;
+}
+.team-table th:nth-child(2),
+.team-table td:nth-child(2) {
+  min-width: 220px;
+}
+.team-table th:nth-child(4),
+.team-table td:nth-child(4) {
+  min-width: 150px;
+}
+.team-table td:nth-child(5) {
+  min-width: 150px;
+}
+.budget-cell {
+  position: relative;
+  min-width: 110px;
+}
+.budget-cell .money-prefix {
+  position: absolute;
+  left: 24px;
+  top: 21px;
+  color: var(--muted);
+  pointer-events: none;
+}
+.team-table .budget-cell input {
+  padding-left: 22px;
+}
+.team-table tr.new-row td {
+  background: var(--surface-alt);
+}
+.team-table .row-actions {
+  white-space: nowrap;
+}
+.team-table .field-error {
+  margin: 4px 0 0;
+  font-size: 0.82rem;
+}
+.team-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 16px;
+  margin-top: 14px;
+}
+.team-actions .spacer {
+  flex: 1;
+}
+.team-actions .btn[hidden] {
+  display: none;
+}

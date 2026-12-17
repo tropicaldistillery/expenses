@@ -332,6 +332,45 @@ describe("the app", () => {
     assert.equal((await luis.get("/api/me")).status, 401);
   });
 
+  test("the team table saves edits and new rows in one go", async () => {
+    const before = (await admin.get("/api/admin/team")).json.people;
+    const janeRow = before.find((p) => p.email === "jane@td.com");
+    const newRow = before.find((p) => p.email === "new.person@td.com");
+    const rows = [
+      { id: janeRow.id, name: "Jane Smith-Ray", email: "jane@td.com", budget: { amount: "750", period: "month" } },
+      { id: newRow.id, name: newRow.name, email: "new.person@td.com", budget: { amount: "", period: "month" } },
+      { name: "Kai Lee", email: "KAI@td.com", budget: { amount: "$1,000", period: "quarter" } },
+      { name: "", email: "", budget: { amount: "", period: "month" } },
+    ];
+
+    const bad = await admin.put("/api/admin/team", {
+      rows: [...rows.slice(0, 2), { name: "Dup", email: "jane@td.com", budget: { amount: "abc", period: "month" } }],
+    });
+    assert.equal(bad.status, 400, bad.text);
+    assert.match(bad.json.fieldErrors["rows.2.email"], /Row 1/);
+    assert.ok(bad.json.fieldErrors["rows.2.budget"]);
+    assert.equal((await admin.get("/api/admin/team")).json.people.length, before.length, "nothing saved on error");
+
+    const r = await admin.put("/api/admin/team", { rows, invite: true });
+    assert.equal(r.status, 200, r.text);
+    assert.equal(r.json.added.length, 1);
+    assert.equal(r.json.updated.length, 2);
+    assert.equal(r.json.invites.length, 1, "only the new person is invited");
+
+    const people = (await admin.get("/api/admin/team")).json.people;
+    assert.equal(people.length, before.length + 1);
+    assert.equal(people.find((p) => p.id === janeRow.id).name, "Jane Smith-Ray");
+    assert.equal(people.find((p) => p.id === janeRow.id).budget.amountCents, 75000);
+    assert.equal(people.find((p) => p.id === newRow.id).budget, null, "a blank budget clears it");
+    const kai = people.find((p) => p.email === "kai@td.com");
+    assert.deepEqual([kai.budget.amountCents, kai.budget.period], [100000, "quarter"]);
+  });
+
+  test("the team table needs the CSRF header", async () => {
+    const r = await admin.request("PUT", "/api/admin/team", { body: { rows: [] }, csrf: false });
+    assert.equal(r.status, 403);
+  });
+
   test("pages: employees are sent to sign in, admin page is open", async () => {
     const r = await new Client().get("/expenses");
     assert.equal(r.status, 302);

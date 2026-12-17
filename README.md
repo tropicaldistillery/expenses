@@ -30,9 +30,12 @@ one Postgres database on Render.
 - **Spending:** spending by person and by category for any period, with each
   person's budget.
 - **All claims:** search, filter and download as CSV.
-- **Team & budgets:** add people, send invites, set or change budgets, give
-  out a personal code, or remove someone. You can also load budgets in bulk
-  by pasting from a spreadsheet or choosing a CSV file, one person per line:
+- **Team & budgets:** one editable table, a row per person: type a name,
+  email, budget and period straight in, press **+ Add row** for someone new,
+  then **Save**. Invite links go out for new people when the box is ticked.
+  **More** on a row gives out a personal code or removes someone. To fill
+  many rows at once, paste from a spreadsheet into any cell, or use
+  **Import CSV**, one person per line:
 
       Jane Smith, jane@tropicaldistillery.com, 500, monthly
       luis@tropicaldistillery.com, 1500, quarterly
