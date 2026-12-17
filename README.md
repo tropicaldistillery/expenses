@@ -111,6 +111,12 @@ the key the form works as before.
 
 ## The app on phones and computers
 
+**Get the app page:** `/app` (expenses.tropicaldistillery.com/app) shows the
+install steps for the device it's opened on: Add to Home Screen on iPhone,
+Install app on Android, a one-tap Install button where the browser offers
+one, and a QR code on computers. Invite emails and the sign-in page link to
+it.
+
 It's one app that works on both: the same address, logins and data.
 Installed, it gets its own icon and opens in its own window without the
 browser's address bar. No app store is involved.

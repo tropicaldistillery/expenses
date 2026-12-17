@@ -619,3 +619,16 @@ describe("first report month", () => {
     assert.equal((await call(mia, "POST", "/api/reports/2027-01/submit", {})).status, 200);
   });
 });
+
+describe("get the app", () => {
+  test("the /app page is public and the invite email links to it", async () => {
+    const page = await new Client().get("/app");
+    assert.equal(page.status, 200);
+    assert.match(page.text, /Add to Home Screen/);
+    const { inviteEmail } = await import("../src/email.mjs");
+    const mail = inviteEmail({ name: "Mia Lopez", email: "mia@td.com" }, { link: "https://expenses.example.com/welcome#abc" });
+    assert.ok(JSON.stringify(mail.blocks).includes("https://expenses.example.com/app"));
+    const reset = inviteEmail({ name: "Mia Lopez", email: "mia@td.com", passwordSetAt: "2027-01-02" }, { link: "https://expenses.example.com/welcome#abc" });
+    assert.equal(JSON.stringify(reset.blocks).includes("/app"), false);
+  });
+});

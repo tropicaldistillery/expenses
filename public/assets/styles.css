@@ -5220,3 +5220,25 @@ fieldset.detail-set > .hint {
 .brand-total {
   margin: 10px 0 0;
 }
+
+/* ------------------------------------------------------------ get the app */
+
+.get-app { display: grid; gap: 18px; }
+.get-app-head { display: flex; align-items: center; gap: 14px; }
+.get-app-head h2 { margin: 2px 0 0; }
+.get-app-icon { border-radius: 16px; box-shadow: var(--shadow-1); }
+.get-app p { margin: 0 0 12px; }
+.get-app-title { margin: 0 0 8px; font-family: var(--font-heading); font-size: 1rem; letter-spacing: 0.06em; text-transform: uppercase; }
+.get-app-steps { margin: 0; padding: 0; list-style: none; counter-reset: step; display: grid; gap: 10px; }
+.get-app-steps li { counter-increment: step; position: relative; padding-left: 38px; min-height: 26px; line-height: 1.45; }
+.get-app-steps li::before {
+  content: counter(step); position: absolute; left: 0; top: -1px; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%;
+  background: var(--pink); color: #fff; font-weight: 700; font-size: 0.85rem;
+}
+.get-app-qr { margin: 0; display: grid; justify-items: center; gap: 10px; text-align: center; }
+.get-app-qr img { width: 180px; height: 180px; padding: 8px; background: #fff; border-radius: 14px; border: 1px solid var(--line); }
+.get-app-qr figcaption { color: var(--ink-2); font-size: 0.92rem; }
+/* On phones, the install steps come first. */
+@media (max-width: 900px) {
+  body[data-page="get-app"] .signin-panel { order: -1; }
+}

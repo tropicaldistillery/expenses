@@ -110,6 +110,7 @@ const PAGES = {
   "/expenses": { file: "expenses.html", team: true },
   "/admin": { file: "admin.html" },
   "/welcome": { file: "welcome.html" },
+  "/app": { file: "app.html" },
 };
 
 /* ----------------------------------------------------------------- helpers */

@@ -188,6 +188,15 @@ export function claimEmails(event, claim, { adminTo = [], baseUrl = "", flags = 
   }
 }
 
+/** "Put the app on your phone" with a link to /app, on the same site as `link`. */
+function appLink(link) {
+  try {
+    return [block.p(`Then put the app on your phone: ${new URL("/app", link).href}`)];
+  } catch {
+    return [];
+  }
+}
+
 /** An invite to create a password, or to choose a new one. Replies go to the approvers. */
 export function inviteEmail(person, { link, by = "", days = 14, replyTo = [] } = {}) {
   const reset = Boolean(person.passwordSetAt);
@@ -204,6 +213,7 @@ export function inviteEmail(person, { link, by = "", days = 14, replyTo = [] } =
         : block.p(`${who} invited you to Tropical Distillery expenses, where you submit receipts for reimbursement and see where each claim stands.`),
       block.button(reset ? "Choose a new password" : "Create your password", link),
       block.p(`You'll sign in with ${person.email} and the password you choose. The link works once and expires in ${days} days; if it runs out, ask for a new one.`),
+      ...(reset ? [] : appLink(link)),
     ],
   };
 }

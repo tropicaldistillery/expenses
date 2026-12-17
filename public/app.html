@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Get the app · Tropical Distillery Expenses</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Josefin+Sans:wght@700&family=Inter:wght@400;500;600;700&display=swap">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <meta name="theme-color" content="#fffaf5">
+  <link rel="icon" href="/assets/app/favicon-32.png" type="image/png" sizes="32x32">
+  <link rel="icon" href="/assets/app/icon-192.png" type="image/png" sizes="192x192">
+  <link rel="apple-touch-icon" href="/assets/app/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="TD Expenses">
+  <link rel="stylesheet" href="/assets/styles.css">
+</head>
+<body data-page="get-app">
+  <main class="signin">
+    <section class="signin-brand" aria-labelledby="signin-headline">
+      <div class="sun" aria-hidden="true"></div>
+      <a class="brand" href="/">
+        <img class="brand-mark" src="/assets/brand/td-palm.png" alt="" width="50" height="36">
+        <span class="brand-name">Tropical Distillery<span class="brand-sub">Team expenses</span></span>
+      </a>
+      <p class="eyebrow">For the Tropical Distillery team</p>
+      <h1 id="signin-headline">Expenses, <em>right on your phone.</em></h1>
+      <ul class="signin-points">
+        <li><span class="dot" aria-hidden="true">1</span><span><strong>One tap to open</strong>The palm icon sits on your home screen like any other app.</span></li>
+        <li><span class="dot" aria-hidden="true">2</span><span><strong>Snap the receipt</strong>The camera opens straight from Add expense, and the app fills in the details.</span></li>
+        <li><span class="dot" aria-hidden="true">3</span><span><strong>Nothing to update</strong>It's always the latest version. No app store needed.</span></li>
+      </ul>
+    </section>
+    <section class="signin-panel">
+      <div class="card signin-card get-app">
+        <div class="get-app-head">
+          <img src="/assets/app/icon-192.png" alt="" width="64" height="64" class="get-app-icon">
+          <div>
+            <p class="eyebrow">Get the app</p>
+            <h2>TD Expenses</h2>
+          </div>
+        </div>
+
+        <div data-for="installed" hidden>
+          <p>You're already in the app. You're all set.</p>
+          <a class="btn btn-block" href="/expenses">Open my expenses</a>
+        </div>
+
+        <div data-for="prompt" hidden>
+          <p>Install it on this device in one tap.</p>
+          <button type="button" class="btn btn-block" id="install-now">Install the app</button>
+          <p class="fine" id="install-done" hidden>Installed. Open <strong>TD Expenses</strong> from your home screen or apps.</p>
+        </div>
+
+        <div data-for="ios">
+          <h3 class="get-app-title">iPhone or iPad</h3>
+          <ol class="get-app-steps">
+            <li>Open this page in <strong>Safari</strong>.</li>
+            <li>Tap the Share button <span class="share-glyph" aria-hidden="true">⬆︎</span> at the bottom of the screen (in Chrome, it's at the top right).</li>
+            <li>Scroll down and tap <strong>Add to Home Screen</strong>, then <strong>Add</strong>.</li>
+            <li>Open <strong>TD Expenses</strong> from your home screen and sign in.</li>
+          </ol>
+        </div>
+
+        <div data-for="android">
+          <h3 class="get-app-title">Android</h3>
+          <ol class="get-app-steps">
+            <li>Open this page in <strong>Chrome</strong>.</li>
+            <li>Tap the menu <span class="share-glyph" aria-hidden="true">⋮</span> at the top right.</li>
+            <li>Tap <strong>Install app</strong> (or <strong>Add to Home screen</strong>), then <strong>Install</strong>.</li>
+            <li>Open <strong>TD Expenses</strong> from your home screen and sign in.</li>
+          </ol>
+        </div>
+
+        <div data-for="desktop">
+          <h3 class="get-app-title">On your phone</h3>
+          <figure class="get-app-qr">
+            <img src="/assets/app/qr-app.svg" alt="QR code for expenses.tropicaldistillery.com/app" width="180" height="180">
+            <figcaption>Point your phone's camera at the code, or go to <strong>expenses.tropicaldistillery.com/app</strong>.</figcaption>
+          </figure>
+          <p class="fine">On a computer, Chrome and Edge can install it too: look for the install icon in the address bar.</p>
+        </div>
+
+        <p class="fine">Already have it? <a href="/">Sign in</a>. No account yet? Watch for your invite email, or ask the expenses admin.</p>
+      </div>
+    </section>
+  </main>
+  <script type="module" src="/assets/getapp.js"></script>
+</body>
+</html>

@@ -394,14 +394,36 @@ const standalone = () => window.matchMedia("(display-mode: standalone)").matches
 if (standalone()) document.documentElement.classList.add("is-app");
 
 let installPrompt = null;
+const installListeners = new Set();
+const installChanged = () => installListeners.forEach((fn) => fn());
+
+/** Whether the app is open from the home screen (installed), not in a browser tab. */
+export const isStandalone = standalone;
+/** Whether this browser can install the app with one tap right now. */
+export const installAvailable = () => Boolean(installPrompt);
+/** Run `fn` when one-tap install becomes available, or the app is installed. */
+export const onInstallChange = (fn) => installListeners.add(fn);
+/** Show the browser's install box; resolves to "accepted", "dismissed" or "unavailable". */
+export async function promptInstall() {
+  if (!installPrompt) return "unavailable";
+  const prompt = installPrompt;
+  installPrompt = null;
+  prompt.prompt();
+  const { outcome } = await prompt.userChoice;
+  installChanged();
+  return outcome;
+}
+
 window.addEventListener("beforeinstallprompt", (event) => {
   // Chrome, Edge and Android: show our own button instead of the mini bar.
   event.preventDefault();
   installPrompt = event;
   showInstallButton();
+  installChanged();
 });
 window.addEventListener("appinstalled", () => {
   installPrompt = null;
+  installChanged();
   for (const node of document.querySelectorAll("[data-install]")) node.hidden = true;
   toast("Installed. Open Expenses from your home screen or apps.");
 });
@@ -431,7 +453,7 @@ function maybeShowIosTip() {
   const ua = navigator.userAgent;
   const ios = /iPhone|iPad|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
   const safari = /Safari/.test(ua) && !/CriOS|FxiOS|EdgiOS/.test(ua);
-  if (!ios || !safari || standalone()) return;
+  if (!ios || !safari || standalone() || document.body.dataset.page === "get-app") return;
   try {
     if (localStorage.getItem(INSTALL_TIP_KEY)) return;
   } catch {
